@@ -184,9 +184,18 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	private bool _captureExcluded;
 
+	internal enum RemoteWindowDisplayMode
+	{
+		CompactWindow = 0,
+		WindowedFullscreen = 1,
+		TrueFullscreen = 2
+	}
+
+	internal RemoteWindowDisplayMode DisplayMode => _displayMode;
+
 	internal bool IsCaptureExcluded => _captureExcluded;
 
-	internal bool IsFullscreenMode => _isFullscreen;
+	internal bool IsFullscreenMode => _displayMode == RemoteWindowDisplayMode.TrueFullscreen;
 
 	internal PeerDevice TargetPeer => _peer;
 
@@ -207,7 +216,9 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 	{
 		if (WindowState == WindowState.Minimized)
 		{
-			WindowState = _isFullscreen ? WindowState.Maximized : WindowState.Normal;
+			WindowState = _displayMode == RemoteWindowDisplayMode.CompactWindow
+				? WindowState.Normal
+				: WindowState.Maximized;
 		}
 		Show();
 		Activate();
@@ -271,7 +282,11 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	private bool _updatingScreenUi;
 
-	private bool _isFullscreen = true;
+	private string? _activeScreenDeviceName;
+
+	private RemoteWindowDisplayMode _displayMode = RemoteWindowDisplayMode.TrueFullscreen;
+
+	private HwndSource? _hwndSource;
 
 	private bool _pendingHeaderDrag;
 
@@ -303,7 +318,9 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		_holdEscToExit = prefs.HoldEscToExit;
 		_preventLocalCapture = prefs.PreventLocalCaptureByDefault;
 		_audioMuted = !prefs.DefaultAudioEnabled;
-		_isFullscreen = prefs.DefaultFullscreen;
+		_displayMode = prefs.DefaultFullscreen
+			? RemoteWindowDisplayMode.TrueFullscreen
+			: RemoteWindowDisplayMode.WindowedFullscreen;
 
 		QualityComboBox.ItemsSource = _qualityOptions;
 		SelectQualityComboItem(prefs.DefaultQualityTag);
@@ -357,17 +374,11 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		ApplyCaptureVisibilitySetting();
 		UpdateHudToggleButtonLabel();
 		ApplyHudVisibility();
-		if (!_isFullscreen)
-		{
-			SetFullscreenMode(fullscreen: false);
-		}
-		else
-		{
-			RefreshOverlayBars();
-		}
+		SetDisplayMode(_displayMode);
 		Activated += Window_Activated;
 		Deactivated += Window_Deactivated;
 		StateChanged += Window_StateChanged;
+		SizeChanged += (_, _) => UpdateScreenStripConstraint();
 		InputMethod.SetIsInputMethodEnabled(this, false);
 		InputMethod.SetPreferredImeState(this, InputMethodState.Off);
 		InputMethod.SetIsInputMethodEnabled(ScreenSurface, false);
@@ -375,9 +386,24 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		SourceInitialized += (_, _) =>
 		{
 			_windowHandle = new WindowInteropHelper(this).EnsureHandle();
+			AttachMinMaxWndProcHook();
 			DisableNativeIme(_windowHandle);
 			SetCaptureExcluded(excluded: _preventLocalCapture);
 			InstallKeyboardHook();
+			if (_displayMode == RemoteWindowDisplayMode.WindowedFullscreen && WindowState == WindowState.Maximized)
+			{
+				// 触发系统重新按最新 WM_GETMINMAXINFO（rcWork）铺齐窗口工作区，绝不遮挡主控任务栏
+				_switchingWindowMode = true;
+				try
+				{
+					WindowState = WindowState.Normal;
+					WindowState = WindowState.Maximized;
+				}
+				finally
+				{
+					_switchingWindowMode = false;
+				}
+			}
 		};
 		Loaded += (_, _) =>
 		{
@@ -788,31 +814,47 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 	}
 
-	private void PopulateScreenSelectOptions(IReadOnlyList<RemoteScreenInfo>? screens, string? activeDeviceName)
+	internal void PopulateScreenSelectOptions(IReadOnlyList<RemoteScreenInfo>? screens, string? activeDeviceName)
 	{
+		_activeScreenDeviceName = activeDeviceName;
 		if (screens == null || screens.Count <= 1)
 		{
-			ScreenSelectComboBox.Visibility = Visibility.Collapsed;
-			ScreenSelectComboBox.ItemsSource = null;
+			ScreenSwitchContainer.Visibility = Visibility.Collapsed;
+			ScreenButtonsPanel.Children.Clear();
 			return;
 		}
 		_updatingScreenUi = true;
 		try
 		{
-			List<VideoProfileOptionItem> items = new List<VideoProfileOptionItem>(screens.Count);
-			VideoProfileOptionItem? selected = null;
-			foreach (RemoteScreenInfo s in screens)
+			ScreenButtonsPanel.Children.Clear();
+			int physicalCount = screens.Count(s => !string.Equals(s.DeviceName, DesktopCaptureService.AllScreensDeviceName, StringComparison.OrdinalIgnoreCase));
+			bool compactNames = physicalCount >= 4;
+			int physicalIndex = 0;
+
+			for (int i = 0; i < screens.Count; i++)
 			{
-				VideoProfileOptionItem opt = new VideoProfileOptionItem(s.DeviceName, s.DisplayName, $"{s.Width}×{s.Height}");
-				items.Add(opt);
-				if (string.Equals(s.DeviceName, activeDeviceName, StringComparison.OrdinalIgnoreCase))
+				RemoteScreenInfo screen = screens[i];
+				bool isAll = string.Equals(screen.DeviceName, DesktopCaptureService.AllScreensDeviceName, StringComparison.OrdinalIgnoreCase);
+				if (!isAll)
 				{
-					selected = opt;
+					physicalIndex++;
 				}
+				string label = isAll
+					? "全部"
+					: (compactNames ? $"屏 {physicalIndex}" : $"显示器 {physicalIndex}");
+				string refreshText = screen.RefreshHz > 0 ? $" @ {screen.RefreshHz}Hz" : string.Empty;
+				string tooltip = $"{screen.DisplayName} · {screen.Width}×{screen.Height}{refreshText}（点击切换）";
+				bool isSelected = string.Equals(screen.DeviceName, activeDeviceName, StringComparison.OrdinalIgnoreCase);
+
+				Button chip = BuildScreenChipButton(screen.DeviceName, label, tooltip, isSelected);
+				if (i < screens.Count - 1)
+				{
+					chip.Margin = new Thickness(0.0, 0.0, 2.0, 0.0);
+				}
+				ScreenButtonsPanel.Children.Add(chip);
 			}
-			ScreenSelectComboBox.ItemsSource = items;
-			ScreenSelectComboBox.SelectedItem = selected ?? items[0];
-			ScreenSelectComboBox.Visibility = Visibility.Visible;
+			ScreenSwitchContainer.Visibility = Visibility.Visible;
+			UpdateScreenStripConstraint();
 		}
 		finally
 		{
@@ -820,17 +862,112 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 	}
 
-	private async void ScreenSelect_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	private Button BuildScreenChipButton(string deviceName, string label, string tooltip, bool isSelected)
+	{
+		Button button = new Button
+		{
+			Tag = deviceName,
+			Content = label,
+			ToolTip = tooltip,
+			FontSize = 11.0,
+			Padding = new Thickness(8.0, 4.0, 8.0, 4.0),
+			Height = 26.0,
+			BorderThickness = new Thickness(0.0),
+			Cursor = Cursors.Hand,
+			VerticalContentAlignment = VerticalAlignment.Center
+		};
+		FrameworkElementFactory bd = new FrameworkElementFactory(typeof(Border));
+		bd.Name = "ChipBd";
+		bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5.0));
+		bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
+		bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(PaddingProperty));
+		FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
+		cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+		cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+		bd.AppendChild(cp);
+
+		ControlTemplate tpl = new ControlTemplate(typeof(Button)) { VisualTree = bd };
+		Trigger hoverTrigger = new Trigger { Property = IsMouseOverProperty, Value = true };
+		hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromRgb(42, 58, 86)), "ChipBd"));
+		tpl.Triggers.Add(hoverTrigger);
+		button.Template = tpl;
+
+		ApplyScreenChipVisual(button, isSelected);
+		button.Click += ScreenChipButton_Click;
+		return button;
+	}
+
+	private static void ApplyScreenChipVisual(Button button, bool isSelected)
+	{
+		if (isSelected)
+		{
+			button.Background = new SolidColorBrush(Color.FromRgb(45, 87, 204));
+			button.Foreground = Brushes.White;
+			button.FontWeight = FontWeights.SemiBold;
+		}
+		else
+		{
+			button.Background = Brushes.Transparent;
+			button.Foreground = new SolidColorBrush(Color.FromRgb(186, 201, 222));
+			button.FontWeight = FontWeights.Normal;
+		}
+	}
+
+	private void UpdateActiveScreenButton(string? activeDeviceName)
+	{
+		_activeScreenDeviceName = activeDeviceName;
+		foreach (UIElement child in ScreenButtonsPanel.Children)
+		{
+			if (child is Button btn && btn.Tag is string devName)
+			{
+				bool isSelected = string.Equals(devName, activeDeviceName, StringComparison.OrdinalIgnoreCase);
+				ApplyScreenChipVisual(btn, isSelected);
+				if (isSelected)
+				{
+					btn.BringIntoView();
+				}
+			}
+		}
+	}
+
+	private void UpdateScreenStripConstraint()
+	{
+		if (ScreenSwitchContainer.Visibility != Visibility.Visible)
+		{
+			return;
+		}
+		double windowWidth = ActualWidth > 100.0 ? ActualWidth : Width;
+		if (double.IsNaN(windowWidth) || windowWidth <= 0.0)
+		{
+			windowWidth = SystemParameters.WorkArea.Width;
+		}
+		double maxAllowed = _displayMode == RemoteWindowDisplayMode.CompactWindow && windowWidth < 1220.0
+			? Math.Max(155.0, windowWidth - 820.0)
+			: Math.Clamp(windowWidth * 0.34, 240.0, 560.0);
+		ScreenSwitchScrollViewer.MaxWidth = maxAllowed;
+	}
+
+	private void ScreenSwitchScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+	{
+		if (ScreenSwitchScrollViewer.ScrollableWidth > 0.5)
+		{
+			ScreenSwitchScrollViewer.ScrollToHorizontalOffset(ScreenSwitchScrollViewer.HorizontalOffset - e.Delta * 0.45);
+			e.Handled = true;
+		}
+	}
+
+	private async void ScreenChipButton_Click(object sender, RoutedEventArgs e)
 	{
 		if (_updatingScreenUi || _closing || _client == null || !_client.IsConnected)
 		{
 			return;
 		}
-		if (ScreenSelectComboBox.SelectedItem is VideoProfileOptionItem item)
+		if (sender is Button btn && btn.Tag is string deviceName && !string.IsNullOrWhiteSpace(deviceName))
 		{
+			UpdateActiveScreenButton(deviceName);
 			try
 			{
-				await _client.SwitchScreenAsync(item.Tag);
+				await _client.SwitchScreenAsync(deviceName);
 			}
 			catch
 			{
@@ -852,6 +989,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				return;
 			}
 			_screen = nextScreen;
+			UpdateActiveScreenButton(nextScreen.DeviceName);
 			string refreshSuffix = nextScreen.RefreshHz > 0 ? $" @ {nextScreen.RefreshHz}Hz" : string.Empty;
 			ScreenInfoText.Text = $"  ·  {nextScreen.DisplayName}  ·  {nextScreen.Width} × {nextScreen.Height}{refreshSuffix}";
 			RefreshVideoProfileOptionLabels();
@@ -957,10 +1095,28 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 	}
 
+	private void FullscreenBarButton_Click(object sender, RoutedEventArgs e)
+	{
+		MoreActionsPopup.IsOpen = false;
+		ToggleTrueFullscreenMode();
+	}
+
+	internal void ToggleTrueFullscreenMode()
+	{
+		RemoteWindowDisplayMode next = _displayMode == RemoteWindowDisplayMode.TrueFullscreen
+			? RemoteWindowDisplayMode.WindowedFullscreen
+			: RemoteWindowDisplayMode.TrueFullscreen;
+		SetDisplayMode(next);
+		ScreenSurface.Focus();
+	}
+
 	private void FullscreenToggle_Click(object sender, RoutedEventArgs e)
 	{
 		MoreActionsPopup.IsOpen = false;
-		SetFullscreenMode(!_isFullscreen);
+		RemoteWindowDisplayMode next = _displayMode == RemoteWindowDisplayMode.WindowedFullscreen
+			? RemoteWindowDisplayMode.CompactWindow
+			: RemoteWindowDisplayMode.WindowedFullscreen;
+		SetDisplayMode(next);
 		ScreenSurface.Focus();
 	}
 
@@ -973,9 +1129,12 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 	private void UpdateSubtitleText()
 	{
 		string escTip = _holdEscToExit ? "长按 Esc 1秒退出" : "单击 Esc 退出";
-		ToolbarSubtitleText.Text = _isFullscreen
-			? $"端到端加密 · 双击顶栏切换窗口化 · 支持拖拽文件/Ctrl+V · {escTip}"
-			: $"按住顶栏拖动 · 双击恢复全屏 · 支持拖拽文件/Ctrl+V · {escTip}";
+		ToolbarSubtitleText.Text = _displayMode switch
+		{
+			RemoteWindowDisplayMode.TrueFullscreen => $"端到端加密 · 双击顶栏切窗口化全屏 · 支持拖拽文件/Ctrl+V · {escTip}",
+			RemoteWindowDisplayMode.WindowedFullscreen => $"不遮任务栏模式 · 双击顶栏还原小窗 · 点右侧「全屏」沉浸铺满 · {escTip}",
+			_ => $"按住顶栏拖动 · 双击铺满窗口工作区 · 点「全屏」沉浸全屏 · {escTip}"
+		};
 	}
 
 	private static bool IsInteractiveToolbarControl(DependencyObject? source)
@@ -1006,7 +1165,13 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		{
 			MoreActionsPopup.IsOpen = false;
 		}
-		SetFullscreenMode(!_isFullscreen);
+		RemoteWindowDisplayMode next = _displayMode switch
+		{
+			RemoteWindowDisplayMode.TrueFullscreen => RemoteWindowDisplayMode.WindowedFullscreen,
+			RemoteWindowDisplayMode.WindowedFullscreen => RemoteWindowDisplayMode.CompactWindow,
+			_ => RemoteWindowDisplayMode.WindowedFullscreen
+		};
+		SetDisplayMode(next);
 		ScreenSurface.Focus();
 	}
 
@@ -1022,7 +1187,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			e.Handled = true;
 			return;
 		}
-		if (e.ClickCount == 1 && !_isFullscreen)
+		if (e.ClickCount == 1 && _displayMode != RemoteWindowDisplayMode.TrueFullscreen)
 		{
 			_pendingHeaderDrag = true;
 			_headerDragOrigin = e.GetPosition(TopOverlayBar);
@@ -1032,7 +1197,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	private void TopOverlayBar_MouseMove(object sender, MouseEventArgs e)
 	{
-		if (!_pendingHeaderDrag || _isFullscreen || e.LeftButton != MouseButtonState.Pressed)
+		if (!_pendingHeaderDrag || _displayMode == RemoteWindowDisplayMode.TrueFullscreen || e.LeftButton != MouseButtonState.Pressed)
 		{
 			if (e.LeftButton != MouseButtonState.Pressed)
 			{
@@ -1041,13 +1206,37 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			return;
 		}
 		Point current = e.GetPosition(TopOverlayBar);
-		// 放大拖动门槛，防止窗口化下快速双击时因鼠标微幅晃动误触发 DragMove() 而吞掉第二次点击
+		// 放大拖动门槛，防止双击时因鼠标微幅晃动误触发 DragMove() 而吞掉第二次点击
 		double dragThresholdX = Math.Max(10.0, SystemParameters.MinimumHorizontalDragDistance * 2.5);
 		double dragThresholdY = Math.Max(10.0, SystemParameters.MinimumVerticalDragDistance * 2.5);
 		if (Math.Abs(current.X - _headerDragOrigin.X) >= dragThresholdX ||
 			Math.Abs(current.Y - _headerDragOrigin.Y) >= dragThresholdY)
 		{
 			_pendingHeaderDrag = false;
+			if (_displayMode == RemoteWindowDisplayMode.WindowedFullscreen)
+			{
+				// 从工作区最大化拖出时自动还原小窗口并按比例对齐鼠标横向位置
+				double ratioX = Math.Clamp(e.GetPosition(this).X / Math.Max(1.0, ActualWidth), 0.15, 0.85);
+				Point screenPos = new Point(double.NaN, double.NaN);
+				try
+				{
+					Point rawScreen = PointToScreen(e.GetPosition(this));
+					PresentationSource? src = PresentationSource.FromVisual(this);
+					double dpiX = src?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+					double dpiY = src?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
+					screenPos = new Point(rawScreen.X / dpiX, rawScreen.Y / dpiY);
+				}
+				catch
+				{
+				}
+				SetDisplayMode(RemoteWindowDisplayMode.CompactWindow);
+				if (!double.IsNaN(screenPos.X))
+				{
+					Rect wa = SystemParameters.WorkArea;
+					Left = Math.Clamp(screenPos.X - Width * ratioX, wa.Left - Width * 0.5, wa.Right - 140.0);
+					Top = Math.Max(wa.Top, screenPos.Y - 24.0);
+				}
+			}
 			try
 			{
 				DragMove();
@@ -1070,19 +1259,28 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		{
 			return;
 		}
-		if (!_isFullscreen && WindowState == WindowState.Maximized)
+		if (_displayMode == RemoteWindowDisplayMode.CompactWindow && WindowState == WindowState.Maximized)
 		{
-			SetFullscreenMode(fullscreen: true);
+			SetDisplayMode(RemoteWindowDisplayMode.WindowedFullscreen);
+		}
+		else if (_displayMode == RemoteWindowDisplayMode.WindowedFullscreen && WindowState == WindowState.Normal)
+		{
+			SetDisplayMode(RemoteWindowDisplayMode.CompactWindow);
 		}
 	}
 
 	internal void SetFullscreenMode(bool fullscreen)
 	{
-		if (!fullscreen && _isFullscreen && WindowState == WindowState.Maximized)
-		{
-			// 切出全屏时直接进入下面恢复窗口化分支
-		}
-		else if (fullscreen && !_isFullscreen && WindowState == WindowState.Normal && Width >= 600.0 && Height >= 400.0)
+		SetDisplayMode(fullscreen ? RemoteWindowDisplayMode.TrueFullscreen : RemoteWindowDisplayMode.WindowedFullscreen);
+	}
+
+	internal void SetDisplayMode(RemoteWindowDisplayMode nextMode)
+	{
+		if (_displayMode == RemoteWindowDisplayMode.CompactWindow &&
+			nextMode != RemoteWindowDisplayMode.CompactWindow &&
+			WindowState == WindowState.Normal &&
+			Width >= 600.0 &&
+			Height >= 400.0)
 		{
 			_lastWindowedBounds = new Rect(Left, Top, Width, Height);
 		}
@@ -1091,29 +1289,59 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		{
 			ScreenSurface.ReleaseMouseCapture();
 		}
-		_isFullscreen = fullscreen;
+		_displayMode = nextMode;
 		_pendingHeaderDrag = false;
 		_switchingWindowMode = true;
 		try
 		{
-			if (fullscreen)
+			if (nextMode == RemoteWindowDisplayMode.TrueFullscreen)
 			{
 				WindowChrome.SetWindowChrome(this, null);
-				WindowState = WindowState.Normal;
+				if (WindowState == WindowState.Maximized)
+				{
+					WindowState = WindowState.Normal;
+				}
 				WindowStyle = WindowStyle.None;
 				ResizeMode = ResizeMode.NoResize;
 				WindowState = WindowState.Maximized;
 				ScreenSurface.Margin = new Thickness(0.0);
 				WindowFrameOutline.Visibility = Visibility.Collapsed;
 				_topOverlayHoldUntilTicks = Environment.TickCount64 + 450L;
-				FullscreenToggleButton.Content = "切换为窗口化（或双击顶栏）";
+				FullscreenBarButton.Content = "退出全屏";
+				FullscreenBarButton.Background = new SolidColorBrush(Color.FromRgb(41, 78, 107));
+				FullscreenBarButton.ToolTip = "退出沉浸全屏，切为不遮挡主控任务栏的窗口化全屏";
+				FullscreenToggleButton.Content = "切换窗口化全屏（不遮任务栏）";
+			}
+			else if (nextMode == RemoteWindowDisplayMode.WindowedFullscreen)
+			{
+				WindowStyle = WindowStyle.None;
+				ResizeMode = ResizeMode.CanResize;
+				WindowChrome.SetWindowChrome(this, new WindowChrome
+				{
+					CaptionHeight = 0.0,
+					CornerRadius = new CornerRadius(0.0),
+					GlassFrameThickness = new Thickness(0.0),
+					ResizeBorderThickness = new Thickness(0.0)
+				});
+				if (WindowState == WindowState.Maximized)
+				{
+					// 先退回 Normal 再最大化，强制触发系统重新读取 WM_GETMINMAXINFO（工作区 rcWork，绝不遮任务栏）
+					WindowState = WindowState.Normal;
+				}
+				WindowState = WindowState.Maximized;
+				ScreenSurface.Margin = new Thickness(0.0, 56.0, 0.0, 0.0);
+				WindowFrameOutline.Visibility = Visibility.Collapsed;
+				FullscreenBarButton.Content = "全屏";
+				FullscreenBarButton.Background = new SolidColorBrush(Color.FromRgb(43, 79, 158));
+				FullscreenBarButton.ToolTip = "进入全屏模式（铺满整个显示器并自动隐藏顶栏）";
+				FullscreenToggleButton.Content = "还原为紧凑小窗口（或双击顶栏）";
 			}
 			else
 			{
 				WindowState = WindowState.Normal;
 				WindowStyle = WindowStyle.None;
 				ResizeMode = ResizeMode.CanResize;
-				// 顶部拉伸边界设为 0，确保窗口化模式下鼠标移到顶栏最上沿也能 100% 灵敏拖动与双击全屏
+				// 顶部拉伸边界设为 0，确保小窗口模式下鼠标移到顶栏最上沿也能 100% 灵敏拖动与双击最大化
 				WindowChrome.SetWindowChrome(this, new WindowChrome
 				{
 					CaptionHeight = 0.0,
@@ -1144,13 +1372,17 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				}
 				ScreenSurface.Margin = new Thickness(0.0, 56.0, 0.0, 0.0);
 				WindowFrameOutline.Visibility = Visibility.Visible;
-				FullscreenToggleButton.Content = "切换为全屏（或双击顶栏）";
+				FullscreenBarButton.Content = "全屏";
+				FullscreenBarButton.Background = new SolidColorBrush(Color.FromRgb(43, 79, 158));
+				FullscreenBarButton.ToolTip = "进入全屏模式（铺满整个显示器并自动隐藏顶栏）";
+				FullscreenToggleButton.Content = "切换窗口化全屏（或双击顶栏）";
 			}
 		}
 		finally
 		{
 			_switchingWindowMode = false;
 		}
+		UpdateScreenStripConstraint();
 		UpdateSubtitleText();
 		RefreshOverlayBars();
 	}
@@ -1253,9 +1485,10 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 
 		bool disconnected = _client == null || !_client.IsConnected;
-		bool comboOpen = QualityComboBox.IsDropDownOpen || FpsComboBox.IsDropDownOpen || ScreenSelectComboBox.IsDropDownOpen || MoreActionsPopup.IsOpen;
+		bool comboOpen = QualityComboBox.IsDropDownOpen || FpsComboBox.IsDropDownOpen || MoreActionsPopup.IsOpen;
 		bool hasVideo = _firstFrameReceived && RemoteImage.Source != null;
-		bool showTop = !_isFullscreen
+		bool trueFullscreen = _displayMode == RemoteWindowDisplayMode.TrueFullscreen;
+		bool showTop = !trueFullscreen
 			|| !hasVideo
 			|| disconnected
 			|| comboOpen
@@ -1269,7 +1502,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			TopOverlayBar.Visibility = targetTopVis;
 		}
 
-		Visibility handleVis = (!_isFullscreen || showTop) ? Visibility.Collapsed : Visibility.Visible;
+		Visibility handleVis = (!trueFullscreen || showTop) ? Visibility.Collapsed : Visibility.Visible;
 		if (TopCenterHandle.Visibility != handleVis)
 		{
 			TopCenterHandle.Visibility = handleVis;
@@ -2487,12 +2720,11 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		if (val == Key.Escape)
 		{
 			e.Handled = true;
-			if (MoreActionsPopup.IsOpen || QualityComboBox.IsDropDownOpen || FpsComboBox.IsDropDownOpen || ScreenSelectComboBox.IsDropDownOpen)
+			if (MoreActionsPopup.IsOpen || QualityComboBox.IsDropDownOpen || FpsComboBox.IsDropDownOpen)
 			{
 				MoreActionsPopup.IsOpen = false;
 				QualityComboBox.IsDropDownOpen = false;
 				FpsComboBox.IsDropDownOpen = false;
-				ScreenSelectComboBox.IsDropDownOpen = false;
 				ScreenSurface.Focus();
 				return;
 			}
@@ -3007,6 +3239,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 	private async void Window_Closed(object? sender, EventArgs e)
 	{
 		_closing = true;
+		_hwndSource?.RemoveHook(WndProcHook);
+		_hwndSource = null;
 		UninstallKeyboardHook();
 		_clipboardTimer.Stop();
 		_performanceTimer.Stop();
@@ -3049,6 +3283,105 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 		_connectStop.Dispose();
 	}
+
+	private void AttachMinMaxWndProcHook()
+	{
+		if (_windowHandle == IntPtr.Zero || _hwndSource != null)
+		{
+			return;
+		}
+		_hwndSource = HwndSource.FromHwnd(_windowHandle);
+		_hwndSource?.AddHook(WndProcHook);
+	}
+
+	private nint WndProcHook(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+	{
+		const int WmGetMinMaxInfo = 0x0024;
+		if (msg == WmGetMinMaxInfo && lParam != IntPtr.Zero && HandleMinMaxInfo(hwnd, lParam))
+		{
+			handled = true;
+		}
+		return IntPtr.Zero;
+	}
+
+	private bool HandleMinMaxInfo(nint hwnd, nint lParam)
+	{
+		const uint MonitorDefaultToNearest = 2u;
+		nint monitor = MonitorFromWindowNative(hwnd, MonitorDefaultToNearest);
+		if (monitor == IntPtr.Zero)
+		{
+			return false;
+		}
+		MONITORINFO_STRUCT info = new MONITORINFO_STRUCT
+		{
+			cbSize = Marshal.SizeOf<MONITORINFO_STRUCT>()
+		};
+		if (!GetMonitorInfoW(monitor, ref info))
+		{
+			return false;
+		}
+		MINMAXINFO_STRUCT mmi = Marshal.PtrToStructure<MINMAXINFO_STRUCT>(lParam);
+		if (_displayMode == RemoteWindowDisplayMode.TrueFullscreen)
+		{
+			// 沉浸全屏：铺满整块物理显示器（包含任务栏）
+			mmi.ptMaxPosition.X = 0;
+			mmi.ptMaxPosition.Y = 0;
+			mmi.ptMaxSize.X = info.rcMonitor.Right - info.rcMonitor.Left;
+			mmi.ptMaxSize.Y = info.rcMonitor.Bottom - info.rcMonitor.Top;
+		}
+		else
+		{
+			// 窗口化全屏 / 最大化：严格限位到当前显示器工作区 rcWork，绝不遮挡主控任务栏
+			mmi.ptMaxPosition.X = info.rcWork.Left - info.rcMonitor.Left;
+			mmi.ptMaxPosition.Y = info.rcWork.Top - info.rcMonitor.Top;
+			mmi.ptMaxSize.X = info.rcWork.Right - info.rcWork.Left;
+			mmi.ptMaxSize.Y = info.rcWork.Bottom - info.rcWork.Top;
+		}
+		Marshal.StructureToPtr(mmi, lParam, fDeleteOld: true);
+		return true;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct POINT_STRUCT
+	{
+		public int X;
+		public int Y;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct RECT_STRUCT
+	{
+		public int Left;
+		public int Top;
+		public int Right;
+		public int Bottom;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct MONITORINFO_STRUCT
+	{
+		public int cbSize;
+		public RECT_STRUCT rcMonitor;
+		public RECT_STRUCT rcWork;
+		public uint dwFlags;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct MINMAXINFO_STRUCT
+	{
+		public POINT_STRUCT ptReserved;
+		public POINT_STRUCT ptMaxSize;
+		public POINT_STRUCT ptMaxPosition;
+		public POINT_STRUCT ptMinTrackSize;
+		public POINT_STRUCT ptMaxTrackSize;
+	}
+
+	[DllImport("user32.dll", EntryPoint = "MonitorFromWindow")]
+	private static extern nint MonitorFromWindowNative(nint hwnd, uint dwFlags);
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO_STRUCT lpmi);
 
 	private static string? ToRemoteButton(MouseButton button)
 	{

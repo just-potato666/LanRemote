@@ -225,11 +225,16 @@
           </Grid>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-          <ComboBox Name="ScreenSelectComboBox" Style="{StaticResource DarkToolbarComboBox}" Width="124" Margin="0,0,6,0" Visibility="Collapsed" ToolTip="切换被控电脑显示器或全桌面拼接" SelectionChanged="ScreenSelect_SelectionChanged" DropDownClosed="VideoProfileCombo_DropDownClosed" />
-          <ComboBox Name="QualityComboBox" Style="{StaticResource DarkToolbarComboBox}" Width="74" Margin="0,0,6,0" ToolTip="选择远程画面画质；切换高画质超出帧率上限时自动联动调整帧率" SelectionChanged="QualityCombo_SelectionChanged" DropDownClosed="VideoProfileCombo_DropDownClosed" />
-          <ComboBox Name="FpsComboBox" Style="{StaticResource DarkToolbarComboBox}" Width="72" Margin="0,0,6,0" ToolTip="选择远程画面目标帧率；选择高帧率时自动联动匹配可支撑的最高画质" SelectionChanged="FpsCombo_SelectionChanged" DropDownClosed="VideoProfileCombo_DropDownClosed" />
-          <Button Name="AudioToggleButton" IsEnabled="False" Content="声音: 开" Padding="10,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#263349" BorderThickness="0" FontSize="11" Cursor="Hand" ToolTip="切换播放这台远程电脑的声音（多开控制窗口时全部自动低延迟混音播放）" Click="AudioToggle_Click" />
-          <Button Name="SendFileButton" IsEnabled="False" Content="发送文件" Padding="11,7" Margin="0,0,6,0" Foreground="#FFFFFFFF" Background="#4169E1" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" Click="SendFile_Click">
+          <!-- 多显示器直接平铺切换条（多屏时自动展示，超多屏支持滚轮平滑横滚，不挤压右侧功能键） -->
+          <Border Name="ScreenSwitchContainer" Visibility="Collapsed" Margin="0,0,6,0" Background="#192335" BorderBrush="#2E3F5C" BorderThickness="1" CornerRadius="7" Padding="2" VerticalAlignment="Center">
+            <ScrollViewer Name="ScreenSwitchScrollViewer" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" MaxWidth="380" PreviewMouseWheel="ScreenSwitchScrollViewer_PreviewMouseWheel">
+              <StackPanel Name="ScreenButtonsPanel" Orientation="Horizontal" VerticalAlignment="Center" />
+            </ScrollViewer>
+          </Border>
+          <ComboBox Name="QualityComboBox" Style="{StaticResource DarkToolbarComboBox}" Width="72" Margin="0,0,6,0" ToolTip="选择远程画面画质；切换高画质超出帧率上限时自动联动调整帧率" SelectionChanged="QualityCombo_SelectionChanged" DropDownClosed="VideoProfileCombo_DropDownClosed" />
+          <ComboBox Name="FpsComboBox" Style="{StaticResource DarkToolbarComboBox}" Width="70" Margin="0,0,6,0" ToolTip="选择远程画面目标帧率；选择高帧率时自动联动匹配可支撑的最高画质" SelectionChanged="FpsCombo_SelectionChanged" DropDownClosed="VideoProfileCombo_DropDownClosed" />
+          <Button Name="AudioToggleButton" IsEnabled="False" Content="声音: 开" Padding="9,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#263349" BorderThickness="0" FontSize="11" Cursor="Hand" ToolTip="切换播放这台远程电脑的声音（多开控制窗口时全部自动低延迟混音播放）" Click="AudioToggle_Click" />
+          <Button Name="SendFileButton" IsEnabled="False" Content="发送文件" Padding="10,7" Margin="0,0,6,0" Foreground="#FFFFFFFF" Background="#4169E1" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" Click="SendFile_Click">
             <Control.Template>
               <ControlTemplate TargetType="{x:Type Button}">
                 <Border Name="Bd" Background="{TemplateBinding Control.Background}" CornerRadius="7" Padding="{TemplateBinding Control.Padding}">
@@ -246,16 +251,30 @@
               </ControlTemplate>
             </Control.Template>
           </Button>
-          <Button Name="SaveRemoteFilesButton" Content="保存远程文件" Visibility="Collapsed" Padding="10,7" Margin="0,0,6,0" Foreground="#FFFFFFFF" Background="#2F855A" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" ToolTip="远程电脑已复制文件：可直接在本机文件夹按 Ctrl+V 粘贴，或点此选择保存文件夹" Click="SaveRemoteFiles_Click" />
-          <Button Name="CancelTransferButton" Content="取消传输" Visibility="Collapsed" Padding="10,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#5B3540" BorderThickness="0" FontSize="11" Cursor="Hand" Click="CancelTransfer_Click" />
-          <Button Name="MoreActionsButton" Content="更多 ▾" Padding="10,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#263349" BorderThickness="0" FontSize="11" Cursor="Hand" ToolTip="展开隐私黑屏、帧率显示、防截图、窗口切换与远端系统快捷键" Click="MoreActions_Click" />
+          <Button Name="SaveRemoteFilesButton" Content="保存远程文件" Visibility="Collapsed" Padding="9,7" Margin="0,0,6,0" Foreground="#FFFFFFFF" Background="#2F855A" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" ToolTip="远程电脑已复制文件：可直接在本机文件夹按 Ctrl+V 粘贴，或点此选择保存文件夹" Click="SaveRemoteFiles_Click" />
+          <Button Name="CancelTransferButton" Content="取消传输" Visibility="Collapsed" Padding="9,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#5B3540" BorderThickness="0" FontSize="11" Cursor="Hand" Click="CancelTransfer_Click" />
+          <Button Name="FullscreenBarButton" Content="全屏" Padding="10,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#263349" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" ToolTip="切换沉浸全屏（遮满屏幕并自动隐藏顶栏；双击顶栏可切换不遮任务栏的窗口化全屏）" Click="FullscreenBarButton_Click">
+            <Control.Template>
+              <ControlTemplate TargetType="{x:Type Button}">
+                <Border Name="Bd" Background="{TemplateBinding Control.Background}" CornerRadius="7" Padding="{TemplateBinding Control.Padding}">
+                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="UIElement.IsMouseOver" Value="True">
+                    <Setter TargetName="Bd" Property="Border.Background" Value="#324666" />
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Control.Template>
+          </Button>
+          <Button Name="MoreActionsButton" Content="更多 ▾" Padding="9,7" Margin="0,0,6,0" Foreground="#F2F5FA" Background="#263349" BorderThickness="0" FontSize="11" Cursor="Hand" ToolTip="展开隐私黑屏、帧率显示、防截图、窗口切换与远端系统快捷键" Click="MoreActions_Click" />
           <Popup Name="MoreActionsPopup" Placement="Bottom" PlacementTarget="{Binding ElementName=MoreActionsButton}" StaysOpen="False" AllowsTransparency="True" Closed="MoreActionsPopup_Closed">
             <Border Margin="0,6,0,0" Background="#182336" BorderBrush="#354866" BorderThickness="1" CornerRadius="10" Padding="6" MinWidth="210">
               <StackPanel>
                 <Button Name="FpsHudToggleButton" Style="{StaticResource PopupMenuButton}" Content="帧率浮标：详细" Click="FpsHudToggle_Click" />
                 <Button Name="PrivacyShieldButton" Style="{StaticResource PopupMenuButton}" Content="隐私黑屏：关（防偷窥）" IsEnabled="False" Click="PrivacyShieldToggle_Click" />
                 <Button Name="CaptureVisibilityButton" Style="{StaticResource PopupMenuButton}" Content="本机截图：允许（点击切换）" Click="CaptureVisibilityToggle_Click" />
-                <Button Name="FullscreenToggleButton" Style="{StaticResource PopupMenuButton}" Content="切换为窗口化（或双击顶栏）" Click="FullscreenToggle_Click" />
+                <Button Name="FullscreenToggleButton" Style="{StaticResource PopupMenuButton}" Content="切换窗口化全屏（不遮任务栏）" Click="FullscreenToggle_Click" />
                 <Button Style="{StaticResource PopupMenuButton}" Content="最小化远程窗口" Click="MinimizeWindow_Click" />
                 <Button Style="{StaticResource PopupMenuButton}" Content="发送本机剪贴板到远程" Click="SendClipboard_Click" />
                 <Border Height="1" Background="#2B3B55" Margin="6,4" />
@@ -265,7 +284,7 @@
               </StackPanel>
             </Border>
           </Popup>
-          <Button Content="结束控制" Padding="11,7" Foreground="#F2F5FA" Background="#5B2933" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" Click="EndSession_Click">
+          <Button Content="结束控制" Padding="10,7" Foreground="#F2F5FA" Background="#5B2933" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand" Click="EndSession_Click">
             <Control.Template>
               <ControlTemplate TargetType="{x:Type Button}">
                 <Border Name="Bd" Background="{TemplateBinding Control.Background}" CornerRadius="7" Padding="{TemplateBinding Control.Padding}">
