@@ -18,6 +18,11 @@ public class App : Application
 
 	private void App_OnStartup(object sender, StartupEventArgs e)
 	{
+		if (LanRemote.Services.AppUpdateService.TryHandleApplyUpdateArgs(e.Args))
+		{
+			Shutdown();
+			return;
+		}
 		bool waitPrevious = e.Args.Any((string argument) => argument.Equals("--wait-instance", StringComparison.OrdinalIgnoreCase));
 		long waitDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 6L;
 		while (true)

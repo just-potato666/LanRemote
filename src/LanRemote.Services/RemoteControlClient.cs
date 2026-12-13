@@ -366,12 +366,17 @@ public sealed class RemoteControlClient : IAsyncDisposable
 			return new AppUpdateSyncOutcome(AppUpdateSyncStatus.Failed, peerState.Version, peerState.Message ?? "目标电脑正在进行另一路更新。");
 		}
 
-		if (!string.IsNullOrWhiteSpace(peerState.CurrentExeSha256) &&
-			peerState.CurrentExeSha256.Equals(package.Sha256Hex, StringComparison.OrdinalIgnoreCase))
+		int versionCmp = AppUpdateService.CompareVersions(peerState.Version, package.Version);
+		if (versionCmp >= 0 ||
+			(!string.IsNullOrWhiteSpace(peerState.CurrentExeSha256) &&
+			 peerState.CurrentExeSha256.Equals(package.Sha256Hex, StringComparison.OrdinalIgnoreCase)))
 		{
 			await WriteHandshakeAsync(tls, new AppUpdateOffer("skip"), handshakeTimeout.Token);
 			await ReadHandshakeAsync<AppUpdateResult>(tls, handshakeTimeout.Token);
-			return new AppUpdateSyncOutcome(AppUpdateSyncStatus.AlreadyUpToDate, peerState.Version, $"已是最新 v{peerState.Version}");
+			string skipMessage = versionCmp > 0
+				? $"对方版本更高 (v{peerState.Version})，无需同步"
+				: $"版本一致 (v{peerState.Version})，无需同步";
+			return new AppUpdateSyncOutcome(AppUpdateSyncStatus.AlreadyUpToDate, peerState.Version, skipMessage);
 		}
 
 		if (!peerState.CanSelfUpdate)

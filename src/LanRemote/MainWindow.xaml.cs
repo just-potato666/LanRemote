@@ -67,6 +67,11 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	{
 		InitializeComponent();
 		AppUpdateService.CleanupStaleUpdateArtifacts();
+		_ = Task.Run(async () =>
+		{
+			await Task.Delay(3500);
+			AppUpdateService.CleanupStaleUpdateArtifacts(cleanOlderThanSeconds: 2);
+		});
 		SyncUpdatesButton.Content = $"一键同步 v{AppUpdateService.GetCurrentAppVersionString()}";
 		_identityStore = new DeviceIdentityStore();
 		_discovery = new PeerDiscoveryService(_identityStore.Identity);
@@ -1952,14 +1957,21 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 				{
 					_ = Task.Run(async () =>
 					{
-						await Task.Delay(3500);
-						try
+						foreach (int delayMs in new[] { 2500, 3500, 4500 })
 						{
-							_discovery.TriggerScan();
-							_peerSessions?.TriggerRoutedScan();
-						}
-						catch
-						{
+							await Task.Delay(delayMs);
+							if (_allowExit)
+							{
+								return;
+							}
+							try
+							{
+								_discovery.TriggerScan();
+								_peerSessions?.TriggerRoutedScan();
+							}
+							catch
+							{
+							}
 						}
 					});
 				}
@@ -2015,6 +2027,12 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 				_allowExit = true;
 				Close();
 				Application.Current?.Shutdown();
+				_ = Task.Run(async () =>
+				{
+					// 确保若网络/Socket 资源销毁慢于预期，3 秒后强制退出进程让更新器接管唤醒新版
+					await Task.Delay(3000);
+					Environment.Exit(0);
+				});
 			}
 			catch (Exception ex)
 			{

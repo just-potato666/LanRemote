@@ -326,7 +326,7 @@ internal static class AppUpdateService
 	public static string GetStagingFilePathForTarget(string targetExePath)
 	{
 		string dir = Path.GetDirectoryName(targetExePath) ?? GetUpdatesWorkingDirectory();
-		return Path.Combine(dir, $".LanRemote.update.{Guid.NewGuid():N}.tmp");
+		return Path.Combine(dir, $".LanRemote.update.{Guid.NewGuid():N}.exe");
 	}
 
 	public static bool VerifyStagedExecutable(
@@ -393,91 +393,206 @@ internal static class AppUpdateService
 		int currentPid,
 		bool restartMinimized)
 	{
-		string updatesDir = GetUpdatesWorkingDirectory();
-		Directory.CreateDirectory(updatesDir);
-		string scriptPath = Path.Combine(updatesDir, "apply-update.ps1");
-
-		// 使用固定参数化脚本文档，彻底杜绝命令行拼接注入
-		string scriptContent =
-@"param(
-    [int]$OldPid,
-    [string]$StagedPath,
-    [string]$TargetPath,
-    [string]$Minimized
-)
-$ErrorActionPreference = 'Stop'
-$deadline = [DateTime]::UtcNow.AddSeconds(15)
-while ([DateTime]::UtcNow -lt $deadline) {
-    $proc = Get-Process -Id $OldPid -ErrorAction SilentlyContinue
-    if ($null -eq $proc) { break }
-    Start-Sleep -Milliseconds 150
-}
-
-$backupPath = ""$TargetPath.bak""
-$replaced = $false
-for ($i = 0; $i -lt 24; $i++) {
-    try {
-        if (Test-Path -LiteralPath $backupPath) { Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue }
-        if (Test-Path -LiteralPath $TargetPath) { Move-Item -LiteralPath $TargetPath -Destination $backupPath -Force }
-        Move-Item -LiteralPath $StagedPath -Destination $TargetPath -Force
-        if (Test-Path -LiteralPath $backupPath) { Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue }
-        $replaced = $true
-        break
-    } catch {
-        if (-not (Test-Path -LiteralPath $TargetPath) -and (Test-Path -LiteralPath $backupPath)) {
-            try { Move-Item -LiteralPath $backupPath -Destination $TargetPath -Force } catch {}
-        }
-        Start-Sleep -Milliseconds 250
-    }
-}
-
-$workDir = Split-Path -LiteralPath $TargetPath -Parent
-if (-not $replaced) {
-    if (Test-Path -LiteralPath $StagedPath) { Remove-Item -LiteralPath $StagedPath -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $TargetPath) {
-        if ($Minimized -eq '1') { Start-Process -FilePath $TargetPath -WorkingDirectory $workDir -ArgumentList '--minimized' }
-        else { Start-Process -FilePath $TargetPath -WorkingDirectory $workDir }
-    }
-    exit 1
-}
-
-if ($Minimized -eq '1') {
-    Start-Process -FilePath $TargetPath -WorkingDirectory $workDir -ArgumentList '--minimized'
-} else {
-    Start-Process -FilePath $TargetPath -WorkingDirectory $workDir
-}
-";
-		File.WriteAllText(scriptPath, scriptContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-
-		string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-		if (!File.Exists(psExe))
+		if (string.IsNullOrWhiteSpace(stagedFilePath) || !File.Exists(stagedFilePath))
 		{
-			psExe = "powershell.exe";
+			throw new FileNotFoundException("未找到已校验的暂存更新包。", stagedFilePath);
 		}
 
-		ProcessStartInfo psi = new ProcessStartInfo(psExe)
+		string updatesDir = GetUpdatesWorkingDirectory();
+		Directory.CreateDirectory(updatesDir);
+		WriteUpdateLog($"[ControllerTrigger] oldPid={currentPid} target=\"{targetExePath}\" staged=\"{stagedFilePath}\" minimized={(restartMinimized ? 1 : 0)}");
+
+		string workDir = Path.GetDirectoryName(stagedFilePath) ?? updatesDir;
+		ProcessStartInfo psi = new ProcessStartInfo(stagedFilePath)
 		{
-			UseShellExecute = false,
-			CreateNoWindow = true,
-			WindowStyle = ProcessWindowStyle.Hidden
+			UseShellExecute = true,
+			WorkingDirectory = workDir
 		};
-		psi.ArgumentList.Add("-NoProfile");
-		psi.ArgumentList.Add("-NonInteractive");
-		psi.ArgumentList.Add("-ExecutionPolicy");
-		psi.ArgumentList.Add("Bypass");
-		psi.ArgumentList.Add("-WindowStyle");
-		psi.ArgumentList.Add("Hidden");
-		psi.ArgumentList.Add("-File");
-		psi.ArgumentList.Add(scriptPath);
+		psi.ArgumentList.Add("--apply-update");
 		psi.ArgumentList.Add(currentPid.ToString());
-		psi.ArgumentList.Add(stagedFilePath);
 		psi.ArgumentList.Add(targetExePath);
 		psi.ArgumentList.Add(restartMinimized ? "1" : "0");
 
-		Process.Start(psi);
+		Process? proc = Process.Start(psi);
+		if (proc == null)
+		{
+			throw new InvalidOperationException("无法启动新版更新应用器进程。");
+		}
+		proc.Dispose();
 	}
 
-	public static void CleanupStaleUpdateArtifacts()
+	/// <summary>
+	/// 当进程以 --apply-update &lt;OldPid&gt; &lt;TargetExePath&gt; &lt;Minimized(0|1)&gt; 启动时，
+	/// 直接以原生 C# 自包含程序完成旧进程等待、文件原子替换及正式版唤醒重启，彻底摆脱脚本策略限制。
+	/// </summary>
+	public static bool TryHandleApplyUpdateArgs(string[] args)
+	{
+		if (args == null || args.Length == 0 || !args[0].Equals("--apply-update", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+		if (args.Length < 3 || !int.TryParse(args[1], out int oldPid))
+		{
+			WriteUpdateLog("[Applier] 参数不足，直接退出更新器。");
+			return true;
+		}
+
+		string targetExePath = args[2];
+		bool minimized = args.Length >= 4 && args[3] == "1";
+		string? currentExePath = Environment.ProcessPath;
+		WriteUpdateLog($"[Applier] 启动成功 applierPid={Environment.ProcessId} oldPid={oldPid} target=\"{targetExePath}\" current=\"{currentExePath}\" minimized={minimized}");
+
+		try
+		{
+			if (oldPid > 0 && oldPid != Environment.ProcessId)
+			{
+				WaitForOldProcessExit(oldPid);
+			}
+
+			bool replaced = false;
+			if (!string.IsNullOrWhiteSpace(currentExePath) && File.Exists(currentExePath))
+			{
+				replaced = ReplaceTargetExecutableWithRetry(currentExePath, targetExePath);
+			}
+			else
+			{
+				WriteUpdateLog("[Applier] 无法定位当前更新器路径，跳过替换。");
+			}
+
+			if (File.Exists(targetExePath))
+			{
+				StartMainExecutable(targetExePath, minimized);
+				WriteUpdateLog($"[Applier] 已拉起目标程序 replaced={replaced} target=\"{targetExePath}\"");
+			}
+			else
+			{
+				WriteUpdateLog($"[Applier] 目标文件不存在，无法拉起: \"{targetExePath}\"");
+			}
+		}
+		catch (Exception ex)
+		{
+			WriteUpdateLog("[Applier] 执行更新替换异常: " + ex);
+		}
+		return true;
+	}
+
+	private static void WaitForOldProcessExit(int oldPid)
+	{
+		try
+		{
+			using Process oldProc = Process.GetProcessById(oldPid);
+			if (!oldProc.WaitForExit(8000))
+			{
+				WriteUpdateLog($"[Applier] 旧进程 {oldPid} 超过 8 秒未退出，执行强制结束。");
+				try
+				{
+					oldProc.Kill(entireProcessTree: false);
+					oldProc.WaitForExit(5000);
+				}
+				catch (Exception ex)
+				{
+					WriteUpdateLog("[Applier] 强制结束旧进程异常: " + ex.Message);
+				}
+			}
+			Thread.Sleep(200);
+		}
+		catch (ArgumentException)
+		{
+			// 旧进程已先一步退出
+		}
+		catch (Exception ex)
+		{
+			WriteUpdateLog("[Applier] 等待旧进程状态异常: " + ex.Message);
+		}
+	}
+
+	internal static bool ReplaceTargetExecutableWithRetry(string sourceStagedPath, string targetExePath)
+	{
+		long expectedBytes = new FileInfo(sourceStagedPath).Length;
+		string backupPath = targetExePath + ".bak";
+		string? targetDir = Path.GetDirectoryName(targetExePath);
+		if (!string.IsNullOrWhiteSpace(targetDir))
+		{
+			Directory.CreateDirectory(targetDir);
+		}
+
+		for (int attempt = 0; attempt < 40; attempt++)
+		{
+			try
+			{
+				if (File.Exists(backupPath))
+				{
+					try { File.Delete(backupPath); } catch { }
+				}
+				if (File.Exists(targetExePath))
+				{
+					File.Move(targetExePath, backupPath, overwrite: true);
+				}
+				File.Copy(sourceStagedPath, targetExePath, overwrite: true);
+				long copiedLen = new FileInfo(targetExePath).Length;
+				if (copiedLen != expectedBytes)
+				{
+					throw new IOException($"复制后的文件大小不一致 ({copiedLen} != {expectedBytes})");
+				}
+				if (File.Exists(backupPath))
+				{
+					try { File.Delete(backupPath); } catch { }
+				}
+				return true;
+			}
+			catch (Exception ex)
+			{
+				if (!File.Exists(targetExePath) && File.Exists(backupPath))
+				{
+					try { File.Move(backupPath, targetExePath, overwrite: true); } catch { }
+				}
+				if (attempt == 0 || attempt == 15 || attempt == 39)
+				{
+					WriteUpdateLog($"[Applier] 替换重试 #{attempt + 1} 失败: {ex.Message}");
+				}
+				Thread.Sleep(300);
+			}
+		}
+		return false;
+	}
+
+	private static void StartMainExecutable(string targetExePath, bool minimized)
+	{
+		string workDir = Path.GetDirectoryName(targetExePath) ?? GetUpdatesWorkingDirectory();
+		ProcessStartInfo psi = new ProcessStartInfo(targetExePath)
+		{
+			UseShellExecute = true,
+			WorkingDirectory = workDir
+		};
+		psi.ArgumentList.Add("--wait-instance");
+		if (minimized)
+		{
+			psi.ArgumentList.Add("--minimized");
+		}
+		try
+		{
+			Process? started = Process.Start(psi);
+			started?.Dispose();
+		}
+		catch (Exception ex)
+		{
+			WriteUpdateLog("[Applier] Shell 启动失败，尝试直启: " + ex.Message);
+			ProcessStartInfo fallback = new ProcessStartInfo(targetExePath)
+			{
+				UseShellExecute = false,
+				WorkingDirectory = workDir
+			};
+			fallback.ArgumentList.Add("--wait-instance");
+			if (minimized)
+			{
+				fallback.ArgumentList.Add("--minimized");
+			}
+			Process? started = Process.Start(fallback);
+			started?.Dispose();
+		}
+	}
+
+	public static void CleanupStaleUpdateArtifacts(int cleanOlderThanSeconds = 120)
 	{
 		try
 		{
@@ -485,11 +600,19 @@ if ($Minimized -eq '1') {
 			string? exeDir = !string.IsNullOrWhiteSpace(procPath) ? Path.GetDirectoryName(procPath) : null;
 			if (!string.IsNullOrWhiteSpace(exeDir) && Directory.Exists(exeDir))
 			{
-				foreach (string file in Directory.GetFiles(exeDir, ".LanRemote.update.*.tmp"))
+				TimeSpan maxAge = TimeSpan.FromSeconds(Math.Max(1, cleanOlderThanSeconds));
+				IEnumerable<string> staleFiles = Directory.GetFiles(exeDir, ".LanRemote.update.*")
+					.Concat(Directory.GetFiles(exeDir, "*.exe.bak"));
+				foreach (string file in staleFiles)
 				{
+					if (!string.IsNullOrWhiteSpace(procPath) &&
+						file.Equals(procPath, StringComparison.OrdinalIgnoreCase))
+					{
+						continue;
+					}
 					try
 					{
-						if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > TimeSpan.FromMinutes(2))
+						if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > maxAge)
 						{
 							File.Delete(file);
 						}
@@ -499,6 +622,24 @@ if ($Minimized -eq '1') {
 					}
 				}
 			}
+		}
+		catch
+		{
+		}
+	}
+
+	private static void WriteUpdateLog(string message)
+	{
+		try
+		{
+			string updatesDir = GetUpdatesWorkingDirectory();
+			Directory.CreateDirectory(updatesDir);
+			string logPath = Path.Combine(updatesDir, "update.log");
+			if (File.Exists(logPath) && new FileInfo(logPath).Length > 256 * 1024)
+			{
+				File.Delete(logPath);
+			}
+			File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}", Encoding.UTF8);
 		}
 		catch
 		{
