@@ -16,6 +16,7 @@ using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using LanRemote.Models;
 using LanRemote.Services;
@@ -185,6 +186,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	internal bool IsCaptureExcluded => _captureExcluded;
 
+	internal bool IsFullscreenMode => _isFullscreen;
+
 	internal PeerDevice TargetPeer => _peer;
 
 	internal RemoteScreenInfo? CurrentScreenInfo => _screen;
@@ -270,6 +273,10 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	private bool _isFullscreen = true;
 
+	private bool _pendingHeaderDrag;
+
+	private Point _headerDragOrigin;
+
 	private bool _firstFrameReceived;
 
 	private readonly DispatcherTimer _overlayTimer;
@@ -341,9 +348,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 		AudioToggleButton.Content = _audioMuted ? "声音: 关" : "声音: 开";
 		AudioToggleButton.Background = new SolidColorBrush(_audioMuted ? Color.FromRgb(91, 53, 64) : Color.FromRgb(38, 51, 73));
-		ToolbarSubtitleText.Text = _holdEscToExit
-			? "端到端加密 · 长按 Esc 1秒退出 · 支持拖拽传文件"
-			: "端到端加密 · 单击 Esc 退出 · 支持拖拽传文件";
+		UpdateSubtitleText();
 		BottomHintText.Text = _holdEscToExit
 			? "  ·  支持拖放文件直传 / Ctrl+V 跨机粘贴 · 长按 Esc 1秒退出"
 			: "  ·  支持拖放文件直传 / Ctrl+V 跨机粘贴 · Esc 结束控制";
@@ -354,6 +359,10 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		if (!_isFullscreen)
 		{
 			SetFullscreenMode(fullscreen: false);
+		}
+		else
+		{
+			RefreshOverlayBars();
 		}
 		Activated += Window_Activated;
 		Deactivated += Window_Deactivated;
@@ -960,28 +969,131 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		WindowState = WindowState.Minimized;
 	}
 
-	private void SetFullscreenMode(bool fullscreen)
+	private void UpdateSubtitleText()
+	{
+		string escTip = _holdEscToExit ? "长按 Esc 1秒退出" : "单击 Esc 退出";
+		ToolbarSubtitleText.Text = _isFullscreen
+			? $"端到端加密 · 双击顶栏缩小窗口 · {escTip}"
+			: $"按住顶栏空白可拖动 · 双击恢复全屏 · {escTip}";
+	}
+
+	private static bool IsInteractiveToolbarControl(DependencyObject? source)
+	{
+		DependencyObject? cur = source;
+		while (cur != null)
+		{
+			if (cur is System.Windows.Controls.Primitives.ButtonBase ||
+				cur is ComboBox ||
+				cur is ComboBoxItem ||
+				cur is System.Windows.Controls.Primitives.TextBoxBase)
+			{
+				return true;
+			}
+			if (cur is FrameworkElement fe && fe.Name == nameof(TopOverlayBar))
+			{
+				break;
+			}
+			cur = VisualTreeHelper.GetParent(cur);
+		}
+		return false;
+	}
+
+	internal void HandleHeaderDoubleClickToggle()
+	{
+		_pendingHeaderDrag = false;
+		SetFullscreenMode(!_isFullscreen);
+		ScreenSurface.Focus();
+	}
+
+	private void TopOverlayBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+	{
+		if (IsInteractiveToolbarControl(e.OriginalSource as DependencyObject))
+		{
+			return;
+		}
+		if (e.ClickCount == 2)
+		{
+			HandleHeaderDoubleClickToggle();
+			e.Handled = true;
+			return;
+		}
+		if (e.ClickCount == 1 && !_isFullscreen)
+		{
+			_pendingHeaderDrag = true;
+			_headerDragOrigin = e.GetPosition(TopOverlayBar);
+			e.Handled = true;
+		}
+	}
+
+	private void TopOverlayBar_MouseMove(object sender, MouseEventArgs e)
+	{
+		if (!_pendingHeaderDrag || _isFullscreen || e.LeftButton != MouseButtonState.Pressed)
+		{
+			if (e.LeftButton != MouseButtonState.Pressed)
+			{
+				_pendingHeaderDrag = false;
+			}
+			return;
+		}
+		Point current = e.GetPosition(TopOverlayBar);
+		if (Math.Abs(current.X - _headerDragOrigin.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+			Math.Abs(current.Y - _headerDragOrigin.Y) >= SystemParameters.MinimumVerticalDragDistance)
+		{
+			_pendingHeaderDrag = false;
+			try
+			{
+				DragMove();
+			}
+			catch
+			{
+			}
+			e.Handled = true;
+		}
+	}
+
+	private void TopOverlayBar_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+	{
+		_pendingHeaderDrag = false;
+	}
+
+	internal void SetFullscreenMode(bool fullscreen)
 	{
 		_isFullscreen = fullscreen;
+		_pendingHeaderDrag = false;
 		if (fullscreen)
 		{
+			WindowChrome.SetWindowChrome(this, null);
 			WindowState = WindowState.Normal;
 			WindowStyle = WindowStyle.None;
 			ResizeMode = ResizeMode.NoResize;
 			WindowState = WindowState.Maximized;
-			FullscreenToggleButton.Content = "切换为窗口化 (1440×900)";
+			ScreenSurface.Margin = new Thickness(0.0);
+			WindowFrameOutline.Visibility = Visibility.Collapsed;
+			_topOverlayHoldUntilTicks = Environment.TickCount64 + 450L;
+			FullscreenToggleButton.Content = "切换为窗口化（或双击顶栏）";
 		}
 		else
 		{
 			WindowState = WindowState.Normal;
+			WindowStyle = WindowStyle.None;
 			ResizeMode = ResizeMode.CanResize;
-			WindowStyle = WindowStyle.SingleBorderWindow;
-			Width = 1440;
-			Height = 900;
-			Left = SystemParameters.WorkArea.Left + Math.Max(0.0, (SystemParameters.WorkArea.Width - Width) / 2.0);
-			Top = SystemParameters.WorkArea.Top + Math.Max(0.0, (SystemParameters.WorkArea.Height - Height) / 2.0);
-			FullscreenToggleButton.Content = "切换为无边框全屏";
+			WindowChrome.SetWindowChrome(this, new WindowChrome
+			{
+				CaptionHeight = 0.0,
+				CornerRadius = new CornerRadius(0.0),
+				GlassFrameThickness = new Thickness(0.0),
+				ResizeBorderThickness = new Thickness(6.0)
+			});
+			Rect wa = SystemParameters.WorkArea;
+			Width = Math.Clamp(Math.Round(wa.Width * 0.78), 1020.0, 1280.0);
+			Height = Math.Clamp(Math.Round(wa.Height * 0.78), 600.0, 760.0);
+			Left = wa.Left + Math.Max(0.0, (wa.Width - Width) / 2.0);
+			Top = wa.Top + Math.Max(0.0, (wa.Height - Height) / 2.0);
+			ScreenSurface.Margin = new Thickness(0.0, 56.0, 0.0, 0.0);
+			WindowFrameOutline.Visibility = Visibility.Visible;
+			FullscreenToggleButton.Content = "切换为全屏（或双击顶栏）";
 		}
+		UpdateSubtitleText();
 		RefreshOverlayBars();
 	}
 
@@ -1049,7 +1161,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		bool disconnected = _client == null || !_client.IsConnected;
 		bool comboOpen = QualityComboBox.IsDropDownOpen || FpsComboBox.IsDropDownOpen || ScreenSelectComboBox.IsDropDownOpen || MoreActionsPopup.IsOpen;
 		bool hasVideo = _firstFrameReceived && RemoteImage.Source != null;
-		bool showTop = !hasVideo
+		bool showTop = !_isFullscreen
+			|| !hasVideo
 			|| disconnected
 			|| comboOpen
 			|| TopOverlayBar.IsMouseOver
@@ -1061,10 +1174,16 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			TopOverlayBar.Visibility = targetTopVis;
 		}
 
-		Visibility handleVis = showTop ? Visibility.Collapsed : Visibility.Visible;
+		Visibility handleVis = (!_isFullscreen || showTop) ? Visibility.Collapsed : Visibility.Visible;
 		if (TopCenterHandle.Visibility != handleVis)
 		{
 			TopCenterHandle.Visibility = handleVis;
+		}
+
+		double targetHudTop = showTop ? 66.0 : 14.0;
+		if (Math.Abs(TopLeftHudBorder.Margin.Top - targetHudTop) > 0.5)
+		{
+			TopLeftHudBorder.Margin = new Thickness(14.0, targetHudTop, 0.0, 0.0);
 		}
 
 		bool transferActive = FileTransferProgressBar.Visibility == Visibility.Visible || CancelTransferButton.Visibility == Visibility.Visible;

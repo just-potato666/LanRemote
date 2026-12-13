@@ -192,8 +192,8 @@
       </StackPanel>
     </Border>
 
-    <!-- 顶部悬浮功能栏：精简高频控制项 + 更多气泡折叠菜单 -->
-    <Border Name="TopOverlayBar" VerticalAlignment="Top" HorizontalAlignment="Stretch" Height="56" Background="#EB111A2A" BorderBrush="#2C3B54" BorderThickness="0,0,0,1">
+    <!-- 顶部悬浮功能栏：全屏时悬浮自动显隐；窗口化时固定顶部可拖动，空白处双击切换全屏/缩小 -->
+    <Border Name="TopOverlayBar" VerticalAlignment="Top" HorizontalAlignment="Stretch" Height="56" Background="#EB111A2A" BorderBrush="#2C3B54" BorderThickness="0,0,0,1" MouseLeftButtonDown="TopOverlayBar_MouseLeftButtonDown" MouseMove="TopOverlayBar_MouseMove" MouseLeftButtonUp="TopOverlayBar_MouseLeftButtonUp">
       <Grid Margin="16,0">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto" />
@@ -242,7 +242,7 @@
                 <Button Name="FpsHudToggleButton" Style="{StaticResource PopupMenuButton}" Content="帧率浮标：详细" Click="FpsHudToggle_Click" />
                 <Button Name="PrivacyShieldButton" Style="{StaticResource PopupMenuButton}" Content="隐私黑屏：关（防偷窥）" IsEnabled="False" Click="PrivacyShieldToggle_Click" />
                 <Button Name="CaptureVisibilityButton" Style="{StaticResource PopupMenuButton}" Content="本机截图：允许（点击切换）" Click="CaptureVisibilityToggle_Click" />
-                <Button Name="FullscreenToggleButton" Style="{StaticResource PopupMenuButton}" Content="切换为窗口化 (1440×900)" Click="FullscreenToggle_Click" />
+                <Button Name="FullscreenToggleButton" Style="{StaticResource PopupMenuButton}" Content="切换为窗口化（或双击顶栏）" Click="FullscreenToggle_Click" />
                 <Button Style="{StaticResource PopupMenuButton}" Content="最小化远程窗口" Click="MinimizeWindow_Click" />
                 <Button Style="{StaticResource PopupMenuButton}" Content="发送本机剪贴板到远程" Click="SendClipboard_Click" />
                 <Border Height="1" Background="#2B3B55" Margin="6,4" />
@@ -283,5 +283,8 @@
         </StackPanel>
       </Grid>
     </Border>
+
+    <!-- 缩小窗口态极细外框高光边界（全屏时自动折叠） -->
+    <Border Name="WindowFrameOutline" BorderBrush="#334562" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False" />
   </Grid>
 </Window>
