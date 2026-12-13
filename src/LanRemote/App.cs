@@ -19,7 +19,7 @@ public class App : Application
 	private void App_OnStartup(object sender, StartupEventArgs e)
 	{
 		bool waitPrevious = e.Args.Any((string argument) => argument.Equals("--wait-instance", StringComparison.OrdinalIgnoreCase));
-		long waitDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 4L;
+		long waitDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 6L;
 		while (true)
 		{
 			_instanceMutex = new Mutex(initiallyOwned: true, "Local\\LanRemote_2B837011_57A0_4B82_9D18_7BA22888715E", out _ownsMutex);

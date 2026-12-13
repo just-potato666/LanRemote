@@ -1087,6 +1087,10 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			_lastWindowedBounds = new Rect(Left, Top, Width, Height);
 		}
 
+		if (ScreenSurface.IsMouseCaptured && _heldButtons.Count == 0)
+		{
+			ScreenSurface.ReleaseMouseCapture();
+		}
 		_isFullscreen = fullscreen;
 		_pendingHeaderDrag = false;
 		_switchingWindowMode = true;
@@ -1161,8 +1165,9 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		long now = Environment.TickCount64;
 		double topHeight = TopOverlayBar.ActualHeight > 0.0 ? TopOverlayBar.ActualHeight : 56.0;
 
-		// 仅保留顶部悬浮条唤出逻辑；底部任务栏区域保持绝对无遮挡
-		if (pos.Y <= 6.0 || (TopOverlayBar.Visibility == Visibility.Visible && pos.Y <= topHeight + 12.0))
+		// 仅保留顶部悬浮条唤出逻辑（远程画面内正在按住鼠标拖拽时不主动遮挡顶部）；底部任务栏区域保持绝对无遮挡
+		bool pressingRemoteDrag = _heldButtons.Count > 0 || e.LeftButton == MouseButtonState.Pressed;
+		if ((!pressingRemoteDrag && pos.Y <= 6.0) || (TopOverlayBar.Visibility == Visibility.Visible && pos.Y <= topHeight + 12.0))
 		{
 			_topOverlayHoldUntilTicks = now + 600L;
 		}
@@ -1477,8 +1482,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 							{
 								string refreshSuffix = _screen.RefreshHz > 0 ? $" @ {_screen.RefreshHz}Hz" : string.Empty;
 								ScreenInfoText.Text = (frame.Width == _screen.Width && frame.Height == _screen.Height)
-									? $"{_client.Session.DeviceName}  ·  {_screen.DisplayName}  ·  {frame.Width} × {frame.Height}{refreshSuffix}"
-									: $"{_client.Session.DeviceName}  ·  {_screen.DisplayName}  ·  {frame.Width} × {frame.Height} (原屏 {_screen.Width} × {_screen.Height}{refreshSuffix})";
+									? $"  ·  {_screen.DisplayName}  ·  {frame.Width} × {frame.Height}{refreshSuffix}"
+									: $"  ·  {_screen.DisplayName}  ·  {frame.Width} × {frame.Height} (原屏 {_screen.Width} × {_screen.Height}{refreshSuffix})";
 							}
 						}
 						CopyRectsToWriteableBitmap(_canvasBitmap, _fullDecodeScratch, stride, fullRect);
@@ -2016,7 +2021,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 		else
 		{
-			text = ((RemoteImage.Source != null) ? "已安全连接 · 实时画面" : "已安全连接 · 等待画面");
+			text = ((RemoteImage.Source != null) ? "实时画面" : "等待画面");
 		}
 		if (!string.Equals(ConnectionStatusText.Text, text, StringComparison.Ordinal))
 		{
@@ -2174,7 +2179,14 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				{
 					CancelTransferButton.Visibility = Visibility.Collapsed;
 				}
-				ShowTopTransferNotice(status, 2400);
+				if (!string.IsNullOrWhiteSpace(status))
+				{
+					ShowTopTransferNotice(status, 2400);
+				}
+				else
+				{
+					RefreshOverlayBars();
+				}
 			}
 		}), Array.Empty<object>());
 	}

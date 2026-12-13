@@ -12,11 +12,19 @@ public sealed class TrayIconService : IDisposable
 {
 	private readonly Icon _iconImage;
 
+	private readonly ContextMenuStrip _contextMenu;
+
 	private readonly NotifyIcon _notifyIcon;
 
 	private readonly ToolStripMenuItem _startupItem;
 
+	private readonly System.Threading.SynchronizationContext? _uiSyncContext;
+
+	private readonly int _uiThreadId;
+
 	private bool _updatingStartupCheck;
+
+	private bool _disposed;
 
 	public event Action? OpenRequested;
 
@@ -24,16 +32,18 @@ public sealed class TrayIconService : IDisposable
 
 	public TrayIconService()
 	{
+		_uiSyncContext = System.Threading.SynchronizationContext.Current;
+		_uiThreadId = Environment.CurrentManagedThreadId;
 		string text = Path.Combine(AppContext.BaseDirectory, "Assets", "LanRemote.ico");
 		_iconImage = (File.Exists(text) ? new Icon(text) : ((Icon)SystemIcons.Application.Clone()));
-		ContextMenuStrip contextMenuStrip = new ContextMenuStrip();
+		_contextMenu = new ContextMenuStrip();
 		ToolStripMenuItem toolStripMenuItem = new ToolStripMenuItem("打开邻控");
 		toolStripMenuItem.Click += (object? _, EventArgs _) =>
 		{
 			OpenRequested?.Invoke();
 		};
-		contextMenuStrip.Items.Add(toolStripMenuItem);
-		contextMenuStrip.Items.Add(new ToolStripSeparator());
+		_contextMenu.Items.Add(toolStripMenuItem);
+		_contextMenu.Items.Add(new ToolStripSeparator());
 		_startupItem = new ToolStripMenuItem("开机启动")
 		{
 			CheckOnClick = true,
@@ -41,19 +51,19 @@ public sealed class TrayIconService : IDisposable
 		};
 		_startupItem.CheckedChanged += StartupItem_CheckedChanged;
 		AppPreferencesStore.AutoStartChanged += OnExternalAutoStartChanged;
-		contextMenuStrip.Items.Add(_startupItem);
-		contextMenuStrip.Items.Add(new ToolStripSeparator());
+		_contextMenu.Items.Add(_startupItem);
+		_contextMenu.Items.Add(new ToolStripSeparator());
 		ToolStripMenuItem toolStripMenuItem2 = new ToolStripMenuItem("退出邻控");
 		toolStripMenuItem2.Click += (object? _, EventArgs _) =>
 		{
 			ExitRequested?.Invoke();
 		};
-		contextMenuStrip.Items.Add(toolStripMenuItem2);
+		_contextMenu.Items.Add(toolStripMenuItem2);
 		_notifyIcon = new NotifyIcon
 		{
 			Icon = _iconImage,
 			Text = "邻控 · 局域网远程",
-			ContextMenuStrip = contextMenuStrip,
+			ContextMenuStrip = _contextMenu,
 			Visible = true
 		};
 		_notifyIcon.MouseDoubleClick += (object? _, MouseEventArgs e) =>
@@ -80,14 +90,45 @@ public sealed class TrayIconService : IDisposable
 
 	public void Dispose()
 	{
+		if (_disposed)
+		{
+			return;
+		}
+		_disposed = true;
 		AppPreferencesStore.AutoStartChanged -= OnExternalAutoStartChanged;
 		_notifyIcon.Visible = false;
 		_notifyIcon.Dispose();
+		_contextMenu.Dispose();
 		_iconImage.Dispose();
 	}
 
 	private void OnExternalAutoStartChanged(bool enabled)
 	{
+		if (_disposed)
+		{
+			return;
+		}
+		if (Environment.CurrentManagedThreadId != _uiThreadId)
+		{
+			if (_uiSyncContext != null)
+			{
+				_uiSyncContext.Post(_ => ApplyStartupCheckSafely(enabled), null);
+			}
+			else if (_contextMenu.IsHandleCreated && !_contextMenu.IsDisposed)
+			{
+				_contextMenu.BeginInvoke(new Action(() => ApplyStartupCheckSafely(enabled)));
+			}
+			return;
+		}
+		ApplyStartupCheckSafely(enabled);
+	}
+
+	private void ApplyStartupCheckSafely(bool enabled)
+	{
+		if (_disposed || _contextMenu.IsDisposed)
+		{
+			return;
+		}
 		try
 		{
 			if (_startupItem.Checked == enabled)
