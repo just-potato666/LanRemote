@@ -485,7 +485,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	{
 		NetworkStatusText.Text = "正在重新搜索…";
 		_discovery.TriggerScan();
-		_peerSessions?.TriggerRoutedScan();
+		_peerSessions?.TriggerRoutedScan(includeDeepSweep: true);
 	}
 
 	private void GeneratePairingCode_Click(object sender, RoutedEventArgs e)

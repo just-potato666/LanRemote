@@ -28,8 +28,8 @@ internal sealed record RoutedScanPlan(
 /// </summary>
 internal static class GatewayDiscovery
 {
-	private const int MaxTopologySubnets = 14;
-	private const int MaxCommonSubnets = 16;
+	private const int MaxTopologySubnets = 6;
+	private const int MaxCommonSubnets = 6;
 
 	private static readonly IPAddress TraceDestination = new IPAddress(new byte[] { 192, 0, 2, 1 });
 	private static readonly IPAddress TracePrivate10 = new IPAddress(new byte[] { 10, 255, 255, 254 });

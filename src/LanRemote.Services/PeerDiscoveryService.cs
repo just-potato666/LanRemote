@@ -409,7 +409,7 @@ public sealed class PeerDiscoveryService : IAsyncDisposable
 							sent = num3;
 							if (num3 % 8 == 0)
 							{
-								await Task.Delay(TimeSpan.FromMilliseconds(4L), token);
+								await Task.Delay(TimeSpan.FromMilliseconds(10L), token);
 							}
 						}
 					}

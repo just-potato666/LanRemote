@@ -580,6 +580,13 @@ public sealed class PeerSessionService : IAsyncDisposable
 				tcpClient.Dispose();
 				continue;
 			}
+			try
+			{
+				tcpClient.NoDelay = true;
+			}
+			catch
+			{
+			}
 			long num = Interlocked.Increment(ref _connectionId);
 			TaskCompletionSource taskCompletionSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			_activeConnections[num] = taskCompletionSource.Task;
@@ -2183,7 +2190,17 @@ public sealed class PeerSessionService : IAsyncDisposable
 		return fallback;
 	}
 
-	private volatile bool _forceFullRoutedScan = true;
+	internal const int MaxRoutedProbeConcurrency = 12;
+
+	internal const int MaxManualDeepSweepHosts = 256;
+
+	internal static readonly TimeSpan RoutedScanBackgroundInterval = TimeSpan.FromSeconds(60L);
+
+	internal static readonly TimeSpan DeepSweepCooldown = TimeSpan.FromMinutes(3L);
+
+	private volatile bool _manualDeepSweepRequested;
+
+	private long _lastDeepSweepTicks;
 
 	private int _routedScanRound;
 
@@ -2227,9 +2244,17 @@ public sealed class PeerSessionService : IAsyncDisposable
 		_ = Task.Run(() => ProbeRoutedPeerAsync(address, connectTimeoutMs: 650, token));
 	}
 
-	internal void TriggerRoutedScan()
+	internal void TriggerRoutedScan(bool includeDeepSweep = false)
 	{
-		_forceFullRoutedScan = true;
+		if (includeDeepSweep)
+		{
+			long nowTicks = Environment.TickCount64;
+			long last = Volatile.Read(ref _lastDeepSweepTicks);
+			if (last == 0L || nowTicks - last >= (long)DeepSweepCooldown.TotalMilliseconds)
+			{
+				_manualDeepSweepRequested = true;
+			}
+		}
 		CancellationTokenSource stop = _stop;
 		if (stop == null || stop.IsCancellationRequested)
 		{
@@ -2257,43 +2282,38 @@ public sealed class PeerSessionService : IAsyncDisposable
 				{
 					DateTime scanStarted = DateTime.UtcNow;
 					int round = Interlocked.Increment(ref _routedScanRound);
-					bool forceFull = _forceFullRoutedScan;
-					_forceFullRoutedScan = false;
-					bool hasKnownDiscoveries = !_routedDiscoveries.IsEmpty || !_reverseOffers.IsEmpty;
-					bool includeCommonSubnets = forceFull || !hasKnownDiscoveries || (round % 3 == 1);
-
-					List<IPAddress> knownHosts = CollectKnownRoutedAddresses();
-					RoutedScanPlan plan = await GatewayDiscovery.BuildRoutedScanPlanAsync(knownHosts, includeCommonSubnets, stop).ConfigureAwait(false);
-					if (forceFull && plan.SubnetCount > 0)
+					bool runDeepSweep = _manualDeepSweepRequested;
+					_manualDeepSweepRequested = false;
+					if (runDeepSweep)
 					{
-						StatusChanged?.Invoke($"安全会话服务已就绪 · TCP {39518} · {plan.Summary}");
+						Volatile.Write(ref _lastDeepSweepTicks, Environment.TickCount64);
 					}
 
+					// 后台默认（每 60 秒）只精准生成真实出现过的主机线索，绝不生成数千个跨网段黑洞 IP 冲击家用路由器 NAT 状态表
+					List<IPAddress> knownHosts = CollectKnownRoutedAddresses();
+					RoutedScanPlan plan = await GatewayDiscovery.BuildRoutedScanPlanAsync(knownHosts, includeCommonSubnets: runDeepSweep, stop).ConfigureAwait(false);
+					if (round == 1)
+					{
+						StatusChanged?.Invoke($"安全会话服务已就绪 · TCP {39518} · 跨网段精准探测（已发现 {plan.PriorityHosts.Length} 台线索主机）");
+					}
+
+					// 1. 默认永远只精准探测历史已配对、活跃 TCP、ARP 邻居与单机路由表里真实出现过的主机（限流并发 <= 12 + 微间隔平滑）
 					if (plan.PriorityHosts.Length > 0)
 					{
-						await Parallel.ForEachAsync(plan.PriorityHosts, new ParallelOptions
-						{
-							CancellationToken = stop,
-							MaxDegreeOfParallelism = 32
-						}, (address, ct) => ProbeRoutedPeerAsync(address, connectTimeoutMs: 600, ct)).ConfigureAwait(false);
+						await ProbeAddressBatchSmoothlyAsync(plan.PriorityHosts, connectTimeoutMs: 550, throttleDelayMs: 12, stop).ConfigureAwait(false);
 					}
 
-					if (plan.TopologySubnetHosts.Length > 0)
+					// 2. 仅当用户手动点击「重新扫描」且满足 3 分钟冷却保护时，按 <= 12 并发和总量上限温和扩扫热点跨网段候选，绝不洪泛盲扫
+					if (runDeepSweep)
 					{
-						await Parallel.ForEachAsync(plan.TopologySubnetHosts, new ParallelOptions
+						IPAddress[] cappedSweep = plan.TopologySubnetHosts
+							.Concat(plan.CommonSubnetHosts)
+							.Take(MaxManualDeepSweepHosts)
+							.ToArray();
+						if (cappedSweep.Length > 0)
 						{
-							CancellationToken = stop,
-							MaxDegreeOfParallelism = 128
-						}, (address, ct) => ProbeRoutedPeerAsync(address, connectTimeoutMs: 360, ct)).ConfigureAwait(false);
-					}
-
-					if (plan.CommonSubnetHosts.Length > 0)
-					{
-						await Parallel.ForEachAsync(plan.CommonSubnetHosts, new ParallelOptions
-						{
-							CancellationToken = stop,
-							MaxDegreeOfParallelism = 160
-						}, (address, ct) => ProbeRoutedPeerAsync(address, connectTimeoutMs: 250, ct)).ConfigureAwait(false);
+							await ProbeAddressBatchSmoothlyAsync(cappedSweep, connectTimeoutMs: 260, throttleDelayMs: 18, stop).ConfigureAwait(false);
+						}
 					}
 
 					ExpireDiscoveries(_routedDiscoveries, scanStarted);
@@ -2303,12 +2323,38 @@ public sealed class PeerSessionService : IAsyncDisposable
 				{
 					PairingDiagnosticLog.Write("routed-discovery", null, ex);
 				}
-				await _routedScanSignal.WaitAsync(TimeSpan.FromSeconds(25L), stop).ConfigureAwait(false);
+				await _routedScanSignal.WaitAsync(RoutedScanBackgroundInterval, stop).ConfigureAwait(false);
 			}
 		}
 		catch (OperationCanceledException) when (stop.IsCancellationRequested)
 		{
 		}
+	}
+
+	private async Task ProbeAddressBatchSmoothlyAsync(IPAddress[] hosts, int connectTimeoutMs, int throttleDelayMs, CancellationToken stop)
+	{
+		if (hosts.Length == 0)
+		{
+			return;
+		}
+		await Parallel.ForEachAsync(hosts, new ParallelOptions
+		{
+			CancellationToken = stop,
+			MaxDegreeOfParallelism = MaxRoutedProbeConcurrency
+		}, async (address, ct) =>
+		{
+			await ProbeRoutedPeerAsync(address, connectTimeoutMs, ct).ConfigureAwait(false);
+			if (throttleDelayMs > 0 && !ct.IsCancellationRequested)
+			{
+				try
+				{
+					await Task.Delay(throttleDelayMs, ct).ConfigureAwait(false);
+				}
+				catch (OperationCanceledException)
+				{
+				}
+			}
+		}).ConfigureAwait(false);
 	}
 
 	private List<IPAddress> CollectKnownRoutedAddresses()
