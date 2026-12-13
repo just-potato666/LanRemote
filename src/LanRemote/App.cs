@@ -65,6 +65,11 @@ public class App : Application
 		nint num = FindWindow(null, "邻控 · 局域网远程");
 		if (num != IntPtr.Zero)
 		{
+			uint restoreMsg = RegisterWindowMessage("LanRemote_RestoreMainWindow_8A91C3");
+			if (restoreMsg != 0u)
+			{
+				PostMessage(num, restoreMsg, IntPtr.Zero, IntPtr.Zero);
+			}
 			ShowWindow(num, 9);
 			SetForegroundWindow(num);
 		}
@@ -72,6 +77,12 @@ public class App : Application
 
 	[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")]
 	private static extern nint FindWindow(string? className, string windowName);
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegisterWindowMessageW")]
+	private static extern uint RegisterWindowMessage(string lpString);
+
+	[DllImport("user32.dll", EntryPoint = "PostMessageW")]
+	private static extern bool PostMessage(nint hWnd, uint msg, nint wParam, nint lParam);
 
 	[DllImport("user32.dll")]
 	private static extern bool ShowWindow(nint window, int command);

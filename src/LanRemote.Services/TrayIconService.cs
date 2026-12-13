@@ -66,7 +66,7 @@ public sealed class TrayIconService : IDisposable
 			ContextMenuStrip = _contextMenu,
 			Visible = true
 		};
-		_notifyIcon.MouseDoubleClick += (object? _, MouseEventArgs e) =>
+		_notifyIcon.MouseClick += (object? _, MouseEventArgs e) =>
 		{
 			if (e.Button == MouseButtons.Left)
 			{
@@ -77,7 +77,7 @@ public sealed class TrayIconService : IDisposable
 
 	public void NotifyHidden()
 	{
-		_notifyIcon.ShowBalloonTip(1500, "邻控已常驻", "程序仍在后台运行，双击托盘图标可打开。", ToolTipIcon.Info);
+		_notifyIcon.ShowBalloonTip(1500, "邻控已常驻", "程序仍在后台运行，点击托盘图标可打开。", ToolTipIcon.Info);
 	}
 
 	public void NotifyFileReceived(string fileName)

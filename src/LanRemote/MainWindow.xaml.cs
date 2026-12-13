@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -62,6 +64,10 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	private TextBlock? _settingsAutoStartStatusText;
 
 	private bool _updatingAutoStartUi;
+
+	private static readonly uint RestoreWindowMessage = RegisterWindowMessage("LanRemote_RestoreMainWindow_8A91C3");
+
+	private HwndSource? _hwndSource;
 
 	public MainWindow()
 	{
@@ -126,6 +132,15 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 			OnStatusChanged("首次使用：一键配置后自动扫描设备");
 		}
 		ActivityHistoryStore.HistoryUpdated += OnHistoryStoreUpdated;
+		SourceInitialized += (_, _) =>
+		{
+			nint handle = new WindowInteropHelper(this).Handle;
+			if (handle != IntPtr.Zero)
+			{
+				_hwndSource = HwndSource.FromHwnd(handle);
+				_hwndSource?.AddHook(WndProcHook);
+			}
+		};
 		SelectNavigation("Devices");
 	}
 
@@ -1061,13 +1076,110 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 		}
 	}
 
-	private void RestoreFromTray()
+	public void RestoreFromTray()
 	{
+		if (!Dispatcher.CheckAccess())
+		{
+			Dispatcher.BeginInvoke(RestoreFromTray);
+			return;
+		}
 		ShowInTaskbar = true;
-		WindowState = WindowState.Normal;
-		Show();
-		Activate();
+		if (WindowState == WindowState.Minimized)
+		{
+			WindowState = WindowState.Normal;
+		}
+		if (!IsVisible)
+		{
+			Show();
+		}
+		BringWindowToForegroundSafely();
+		// 下一空闲帧再补置顶激活，防止系统托盘弹窗收起时抢回焦点导致窗口只留在任务栏等待二次点击
+		Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+		{
+			if (!_allowExit && IsVisible)
+			{
+				BringWindowToForegroundSafely();
+			}
+		}));
 	}
+
+	private void BringWindowToForegroundSafely()
+	{
+		try
+		{
+			nint hwnd = new WindowInteropHelper(this).EnsureHandle();
+			if (hwnd != IntPtr.Zero)
+			{
+				ShowWindowNative(hwnd, IsIconicNative(hwnd) ? 9 : 5);
+				nint fgHwnd = GetForegroundWindowNative();
+				uint fgThread = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessIdNative(fgHwnd, out _) : 0u;
+				uint curThread = GetCurrentThreadIdNative();
+				bool attached = false;
+				try
+				{
+					if (fgThread != 0u && fgThread != curThread)
+					{
+						attached = AttachThreadInputNative(curThread, fgThread, attach: true);
+					}
+					SetForegroundWindowNative(hwnd);
+					BringWindowToTopNative(hwnd);
+				}
+				finally
+				{
+					if (attached)
+					{
+						AttachThreadInputNative(curThread, fgThread, attach: false);
+					}
+				}
+			}
+			bool prevTopmost = Topmost;
+			Topmost = true;
+			Activate();
+			Focus();
+			Topmost = prevTopmost;
+		}
+		catch
+		{
+			Activate();
+		}
+	}
+
+	private nint WndProcHook(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+	{
+		if (RestoreWindowMessage != 0u && (uint)msg == RestoreWindowMessage)
+		{
+			RestoreFromTray();
+			handled = true;
+		}
+		return IntPtr.Zero;
+	}
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegisterWindowMessageW")]
+	private static extern uint RegisterWindowMessage(string lpString);
+
+	[DllImport("user32.dll", EntryPoint = "ShowWindow")]
+	private static extern bool ShowWindowNative(nint hWnd, int nCmdShow);
+
+	[DllImport("user32.dll", EntryPoint = "IsIconic")]
+	private static extern bool IsIconicNative(nint hWnd);
+
+	[DllImport("user32.dll", EntryPoint = "GetForegroundWindow")]
+	private static extern nint GetForegroundWindowNative();
+
+	[DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
+	private static extern uint GetWindowThreadProcessIdNative(nint hWnd, out uint lpdwProcessId);
+
+	[DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")]
+	private static extern uint GetCurrentThreadIdNative();
+
+	[DllImport("user32.dll", EntryPoint = "AttachThreadInput")]
+	private static extern bool AttachThreadInputNative(uint idAttach, uint idAttachTo, bool attach);
+
+	[DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+	private static extern bool SetForegroundWindowNative(nint hWnd);
+
+	[DllImport("user32.dll", EntryPoint = "BringWindowToTop")]
+	private static extern bool BringWindowToTopNative(nint hWnd);
 
 	private void ExitApplication()
 	{
@@ -2094,6 +2206,8 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
 	protected override async void OnClosed(EventArgs e)
 	{
+		_hwndSource?.RemoveHook(WndProcHook);
+		_hwndSource = null;
 		AppPreferencesStore.AutoStartChanged -= OnAutoStartChangedExternally;
 		ActivityHistoryStore.HistoryUpdated -= OnHistoryStoreUpdated;
 		_syncStop?.Cancel();
