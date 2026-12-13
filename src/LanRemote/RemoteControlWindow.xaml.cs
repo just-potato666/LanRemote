@@ -285,7 +285,9 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	private long _topOverlayHoldUntilTicks;
 
-	private long _bottomOverlayHoldUntilTicks;
+	private long _transferNoticeUntilTicks;
+
+	private Rect? _lastWindowedBounds;
 
 	public RemoteControlWindow(PeerDevice peer, DeviceIdentity identity, PeerSessionService sessions)
 	{
@@ -351,9 +353,6 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		AudioToggleButton.Content = _audioMuted ? "声音: 关" : "声音: 开";
 		AudioToggleButton.Background = new SolidColorBrush(_audioMuted ? Color.FromRgb(91, 53, 64) : Color.FromRgb(38, 51, 73));
 		UpdateSubtitleText();
-		BottomHintText.Text = _holdEscToExit
-			? "  ·  支持拖放文件直传 / Ctrl+V 跨机粘贴 · 长按 Esc 1秒退出"
-			: "  ·  支持拖放文件直传 / Ctrl+V 跨机粘贴 · Esc 结束控制";
 
 		ApplyCaptureVisibilitySetting();
 		UpdateHudToggleButtonLabel();
@@ -396,7 +395,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 		DeviceNameText.Text = peer.Alias;
 		Title = "邻控 · " + peer.Alias;
-		ScreenInfoText.Text = peer.Address + "  ·  正在协商远程画面";
+		ScreenInfoText.Text = $"  ·  {peer.Address}  ·  正在协商远程画面";
 	}
 
 	public async Task ConnectAsync()
@@ -453,8 +452,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			_clipboardTimer.Start();
 			_performanceTimer.Start();
 			string refreshSuffix = _screen.RefreshHz > 0 ? $" @ {_screen.RefreshHz}Hz" : string.Empty;
-			ScreenInfoText.Text = $"{remoteControlClient.Session.DeviceName}  ·  {_screen.DisplayName}  ·  {_screen.Width} × {_screen.Height}{refreshSuffix}";
-			ConnectionStatusText.Text = "已安全连接 · 等待画面";
+			ScreenInfoText.Text = $"  ·  {_screen.DisplayName}  ·  {_screen.Width} × {_screen.Height}{refreshSuffix}";
+			ConnectionStatusText.Text = "已安全连接";
 			SendFileButton.IsEnabled = true;
 			ConnectionDot.Fill = new SolidColorBrush(Color.FromRgb(58, 184, 137));
 			ConnectingTitleText.Text = "正在接收远程画面";
@@ -477,7 +476,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				ConnectionDot.Fill = new SolidColorBrush(Color.FromRgb(222, 94, 94));
 				ConnectingTitleText.Text = "没有连接上这台电脑";
 				ConnectingHintText.Text = ex2.Message;
-				ScreenInfoText.Text = _peer.Address + "  ·  请确认两台电脑在线且已配对";
+				ScreenInfoText.Text = $"  ·  {_peer.Address}  ·  请确认两台电脑在线且已配对";
 			}
 		}
 	}
@@ -854,11 +853,10 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			}
 			_screen = nextScreen;
 			string refreshSuffix = nextScreen.RefreshHz > 0 ? $" @ {nextScreen.RefreshHz}Hz" : string.Empty;
-			string deviceName = _client?.Session.DeviceName ?? _peer.Alias;
-			ScreenInfoText.Text = $"{deviceName}  ·  {nextScreen.DisplayName}  ·  {nextScreen.Width} × {nextScreen.Height}{refreshSuffix}";
+			ScreenInfoText.Text = $"  ·  {nextScreen.DisplayName}  ·  {nextScreen.Width} × {nextScreen.Height}{refreshSuffix}";
 			RefreshVideoProfileOptionLabels();
 			SendSelectedVideoProfile();
-			PulseBottomTransferOverlay(1800);
+			PulseTopOverlay(1800);
 		}));
 	}
 
@@ -976,8 +974,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 	{
 		string escTip = _holdEscToExit ? "长按 Esc 1秒退出" : "单击 Esc 退出";
 		ToolbarSubtitleText.Text = _isFullscreen
-			? $"端到端加密 · 双击顶栏缩小窗口 · {escTip}"
-			: $"按住顶栏空白可拖动 · 双击恢复全屏 · {escTip}";
+			? $"端到端加密 · 双击顶栏切换窗口化 · 支持拖拽文件/Ctrl+V · {escTip}"
+			: $"按住顶栏拖动 · 双击恢复全屏 · 支持拖拽文件/Ctrl+V · {escTip}";
 	}
 
 	private static bool IsInteractiveToolbarControl(DependencyObject? source)
@@ -1004,6 +1002,10 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 	internal void HandleHeaderDoubleClickToggle()
 	{
 		_pendingHeaderDrag = false;
+		if (MoreActionsPopup.IsOpen)
+		{
+			MoreActionsPopup.IsOpen = false;
+		}
 		SetFullscreenMode(!_isFullscreen);
 		ScreenSurface.Focus();
 	}
@@ -1014,7 +1016,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		{
 			return;
 		}
-		if (e.ClickCount == 2)
+		if (e.ClickCount >= 2)
 		{
 			HandleHeaderDoubleClickToggle();
 			e.Handled = true;
@@ -1039,8 +1041,11 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			return;
 		}
 		Point current = e.GetPosition(TopOverlayBar);
-		if (Math.Abs(current.X - _headerDragOrigin.X) >= SystemParameters.MinimumHorizontalDragDistance ||
-			Math.Abs(current.Y - _headerDragOrigin.Y) >= SystemParameters.MinimumVerticalDragDistance)
+		// 放大拖动门槛，防止窗口化下快速双击时因鼠标微幅晃动误触发 DragMove() 而吞掉第二次点击
+		double dragThresholdX = Math.Max(10.0, SystemParameters.MinimumHorizontalDragDistance * 2.5);
+		double dragThresholdY = Math.Max(10.0, SystemParameters.MinimumVerticalDragDistance * 2.5);
+		if (Math.Abs(current.X - _headerDragOrigin.X) >= dragThresholdX ||
+			Math.Abs(current.Y - _headerDragOrigin.Y) >= dragThresholdY)
 		{
 			_pendingHeaderDrag = false;
 			try
@@ -1073,6 +1078,15 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	internal void SetFullscreenMode(bool fullscreen)
 	{
+		if (!fullscreen && _isFullscreen && WindowState == WindowState.Maximized)
+		{
+			// 切出全屏时直接进入下面恢复窗口化分支
+		}
+		else if (fullscreen && !_isFullscreen && WindowState == WindowState.Normal && Width >= 600.0 && Height >= 400.0)
+		{
+			_lastWindowedBounds = new Rect(Left, Top, Width, Height);
+		}
+
 		_isFullscreen = fullscreen;
 		_pendingHeaderDrag = false;
 		_switchingWindowMode = true;
@@ -1095,7 +1109,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				WindowState = WindowState.Normal;
 				WindowStyle = WindowStyle.None;
 				ResizeMode = ResizeMode.CanResize;
-				// 顶部拉伸边界设为 0，确保缩小状态下鼠标移到顶栏最上沿也能 100% 灵敏拖动与双击全屏
+				// 顶部拉伸边界设为 0，确保窗口化模式下鼠标移到顶栏最上沿也能 100% 灵敏拖动与双击全屏
 				WindowChrome.SetWindowChrome(this, new WindowChrome
 				{
 					CaptionHeight = 0.0,
@@ -1104,10 +1118,26 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 					ResizeBorderThickness = new Thickness(6.0, 0.0, 6.0, 6.0)
 				});
 				Rect wa = SystemParameters.WorkArea;
-				Width = Math.Clamp(Math.Round(wa.Width * 0.78), 1020.0, 1280.0);
-				Height = Math.Clamp(Math.Round(wa.Height * 0.78), 600.0, 760.0);
-				Left = wa.Left + Math.Max(0.0, (wa.Width - Width) / 2.0);
-				Top = wa.Top + Math.Max(0.0, (wa.Height - Height) / 2.0);
+				if (_lastWindowedBounds is Rect saved &&
+					saved.Width >= MinWidth &&
+					saved.Height >= MinHeight &&
+					saved.Right > SystemParameters.VirtualScreenLeft + 120.0 &&
+					saved.Left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 120.0 &&
+					saved.Top >= SystemParameters.VirtualScreenTop - 16.0 &&
+					saved.Top < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 100.0)
+				{
+					Width = saved.Width;
+					Height = saved.Height;
+					Left = saved.Left;
+					Top = Math.Max(SystemParameters.VirtualScreenTop, saved.Top);
+				}
+				else
+				{
+					Width = Math.Clamp(Math.Round(wa.Width * 0.78), 1020.0, 1280.0);
+					Height = Math.Clamp(Math.Round(wa.Height * 0.78), 600.0, 760.0);
+					Left = wa.Left + Math.Max(0.0, (wa.Width - Width) / 2.0);
+					Top = wa.Top + Math.Max(0.0, (wa.Height - Height) / 2.0);
+				}
 				ScreenSurface.Margin = new Thickness(0.0, 56.0, 0.0, 0.0);
 				WindowFrameOutline.Visibility = Visibility.Visible;
 				FullscreenToggleButton.Content = "切换为全屏（或双击顶栏）";
@@ -1130,16 +1160,11 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		Point pos = e.GetPosition(RootContainer);
 		long now = Environment.TickCount64;
 		double topHeight = TopOverlayBar.ActualHeight > 0.0 ? TopOverlayBar.ActualHeight : 56.0;
-		double bottomHeight = BottomOverlayBar.ActualHeight > 0.0 ? BottomOverlayBar.ActualHeight : 36.0;
 
-		if (pos.Y <= 4.0 || (TopOverlayBar.Visibility == Visibility.Visible && pos.Y <= topHeight + 12.0))
+		// 仅保留顶部悬浮条唤出逻辑；底部任务栏区域保持绝对无遮挡
+		if (pos.Y <= 6.0 || (TopOverlayBar.Visibility == Visibility.Visible && pos.Y <= topHeight + 12.0))
 		{
 			_topOverlayHoldUntilTicks = now + 600L;
-		}
-		double rootH = RootContainer.ActualHeight;
-		if (rootH > 0.0 && (pos.Y >= rootH - 4.0 || (BottomOverlayBar.Visibility == Visibility.Visible && pos.Y >= rootH - bottomHeight - 12.0)))
-		{
-			_bottomOverlayHoldUntilTicks = now + 600L;
 		}
 		RefreshOverlayBars();
 	}
@@ -1155,10 +1180,6 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		{
 			_topOverlayHoldUntilTicks = Math.Min(_topOverlayHoldUntilTicks, now + 220L);
 		}
-		if (BottomOverlayBar.Visibility == Visibility.Visible && !BottomOverlayBar.IsMouseOver)
-		{
-			_bottomOverlayHoldUntilTicks = Math.Min(_bottomOverlayHoldUntilTicks, now + 220L);
-		}
 	}
 
 	private void OverlayTimer_Tick(object? sender, EventArgs e)
@@ -1169,9 +1190,24 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 	}
 
-	private void PulseBottomTransferOverlay(int milliseconds = 2500)
+	private void PulseTopOverlay(int milliseconds = 2500)
 	{
-		_bottomOverlayHoldUntilTicks = Math.Max(_bottomOverlayHoldUntilTicks, Environment.TickCount64 + milliseconds);
+		_topOverlayHoldUntilTicks = Math.Max(_topOverlayHoldUntilTicks, Environment.TickCount64 + milliseconds);
+		RefreshOverlayBars();
+	}
+
+	private void ShowTopTransferNotice(string text, int holdMs = 2600, bool revealTopBar = true)
+	{
+		TransferStatusText.Text = text;
+		TransferStatusText.Visibility = Visibility.Visible;
+		TransferStatusPanel.Visibility = Visibility.Visible;
+		ToolbarSubtitleText.Visibility = Visibility.Collapsed;
+		long until = Environment.TickCount64 + Math.Max(800, holdMs);
+		_transferNoticeUntilTicks = Math.Max(_transferNoticeUntilTicks, until);
+		if (revealTopBar)
+		{
+			_topOverlayHoldUntilTicks = Math.Max(_topOverlayHoldUntilTicks, until);
+		}
 		RefreshOverlayBars();
 	}
 
@@ -1182,6 +1218,35 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			return;
 		}
 		long now = Environment.TickCount64;
+		bool transferActive = FileTransferProgressBar.Visibility == Visibility.Visible
+			|| CancelTransferButton.Visibility == Visibility.Visible
+			|| _fileSendStop != null;
+
+		if (transferActive || now < _transferNoticeUntilTicks)
+		{
+			if (TransferStatusPanel.Visibility != Visibility.Visible)
+			{
+				TransferStatusPanel.Visibility = Visibility.Visible;
+			}
+			if (ToolbarSubtitleText.Visibility != Visibility.Collapsed)
+			{
+				ToolbarSubtitleText.Visibility = Visibility.Collapsed;
+			}
+		}
+		else
+		{
+			if (TransferStatusPanel.Visibility != Visibility.Collapsed)
+			{
+				TransferStatusPanel.Visibility = Visibility.Collapsed;
+				TransferStatusText.Visibility = Visibility.Collapsed;
+				TransferStatusText.Text = string.Empty;
+			}
+			if (ToolbarSubtitleText.Visibility != Visibility.Visible)
+			{
+				ToolbarSubtitleText.Visibility = Visibility.Visible;
+			}
+		}
+
 		bool disconnected = _client == null || !_client.IsConnected;
 		bool comboOpen = QualityComboBox.IsDropDownOpen || FpsComboBox.IsDropDownOpen || ScreenSelectComboBox.IsDropDownOpen || MoreActionsPopup.IsOpen;
 		bool hasVideo = _firstFrameReceived && RemoteImage.Source != null;
@@ -1189,6 +1254,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			|| !hasVideo
 			|| disconnected
 			|| comboOpen
+			|| transferActive
 			|| TopOverlayBar.IsMouseOver
 			|| now < _topOverlayHoldUntilTicks;
 
@@ -1202,17 +1268,6 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		if (TopCenterHandle.Visibility != handleVis)
 		{
 			TopCenterHandle.Visibility = handleVis;
-		}
-
-		bool transferActive = FileTransferProgressBar.Visibility == Visibility.Visible || CancelTransferButton.Visibility == Visibility.Visible;
-		bool showBottom = transferActive
-			|| BottomOverlayBar.IsMouseOver
-			|| now < _bottomOverlayHoldUntilTicks;
-
-		Visibility targetBottomVis = showBottom ? Visibility.Visible : Visibility.Collapsed;
-		if (BottomOverlayBar.Visibility != targetBottomVis)
-		{
-			BottomOverlayBar.Visibility = targetBottomVis;
 		}
 
 		double hudTopMargin = showTop ? 66.0 : 12.0;
@@ -2095,8 +2150,6 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			{
 				return;
 			}
-			TransferStatusText.Visibility = Visibility.Visible;
-			TransferStatusText.Text = status;
 			if (active)
 			{
 				FileTransferProgressBar.Visibility = Visibility.Visible;
@@ -2111,7 +2164,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 					FileTransferProgressBar.IsIndeterminate = true;
 				}
 				CancelTransferButton.Visibility = Visibility.Visible;
-				PulseBottomTransferOverlay(3000);
+				ShowTopTransferNotice(status, 3000);
 			}
 			else
 			{
@@ -2121,7 +2174,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				{
 					CancelTransferButton.Visibility = Visibility.Collapsed;
 				}
-				PulseBottomTransferOverlay(2200);
+				ShowTopTransferNotice(status, 2400);
 			}
 		}), Array.Empty<object>());
 	}
@@ -2374,9 +2427,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			string[] validFiles = dropped.Where(File.Exists).ToArray();
 			if (validFiles.Length == 0)
 			{
-				TransferStatusText.Visibility = Visibility.Visible;
-				TransferStatusText.Text = "拖入内容暂不支持直接发送文件夹层级，请直接拖入单个或多个文件（文件夹建议压缩后拖入）。";
-				PulseBottomTransferOverlay(2800);
+				ShowTopTransferNotice("拖入内容暂不支持直接发送文件夹层级，请直接拖入单个或多个文件（文件夹建议压缩后拖入）。", 2800);
 				return;
 			}
 			await StartFileBatchAsync(validFiles, paste: false);
@@ -2783,8 +2834,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			{
 				if (array.Any((string path) => !File.Exists(path)))
 				{
-					TransferStatusText.Visibility = Visibility.Visible;
-					TransferStatusText.Text = "剪贴板里有文件夹或已不存在的文件，请复制可访问的文件后再粘贴。";
+					ShowTopTransferNotice("剪贴板里有文件夹或已不存在的文件，请复制可访问的文件后再粘贴。", 2600);
 				}
 				else
 				{
@@ -2794,8 +2844,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 		catch (ExternalException)
 		{
-			TransferStatusText.Visibility = Visibility.Visible;
-			TransferStatusText.Text = "Windows 剪贴板正被占用，请重试粘贴。";
+			ShowTopTransferNotice("Windows 剪贴板正被占用，请重试粘贴。", 2400);
 		}
 	}
 
@@ -2810,8 +2859,11 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		SendFileButton.IsEnabled = false;
 		CancelTransferButton.Visibility = Visibility.Visible;
 		FileTransferProgressBar.Visibility = Visibility.Visible;
-		TransferStatusText.Visibility = Visibility.Visible;
 		FileTransferProgressBar.Value = 0.0;
+		TransferStatusPanel.Visibility = Visibility.Visible;
+		TransferStatusText.Visibility = Visibility.Visible;
+		ToolbarSubtitleText.Visibility = Visibility.Collapsed;
+		RefreshOverlayBars();
 		_fileSendTask = SendSelectedFilesAsync(client, paths, paste, _fileSendStop.Token);
 		try
 		{
@@ -2826,6 +2878,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			_fileSendStop.Dispose();
 			_fileSendStop = null;
 			_fileSendTask = null;
+			RefreshOverlayBars();
 		}
 	}
 
@@ -2835,7 +2888,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		try
 		{
 			FileTransferProgressBar.IsIndeterminate = true;
-			TransferStatusText.Text = (paste ? "正在确认远程粘贴位置…" : "请在远程画面中选择目标文件夹");
+			ShowTopTransferNotice(paste ? "正在确认远程粘贴位置…" : "请在远程画面中选择目标文件夹", 3000);
 			ScreenSurface.Focus();
 			(Guid Token, string Directory) destination = await client.SelectFileDestinationAsync(paste, cancellationToken);
 			for (int index = 0; index < paths.Count; index++)
@@ -2845,14 +2898,14 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 				string fileName = Path.GetFileName(text);
 				string fileNumber = $"{index + 1}/{paths.Count}";
 				FileTransferProgressBar.IsIndeterminate = true;
-				TransferStatusText.Text = fileNumber + " · 正在读取和校验 " + fileName + "…";
+				ShowTopTransferNotice(fileNumber + " · 正在读取和校验 " + fileName + "…", 2000, revealTopBar: false);
 				long started = Stopwatch.GetTimestamp();
 				long initialBytes = -1L;
 				Progress<RemoteFileTransferProgress> progress = new Progress<RemoteFileTransferProgress>((RemoteFileTransferProgress remoteFileTransferProgress) =>
 				{
 					if (remoteFileTransferProgress.CompletedBytes == 0L && remoteFileTransferProgress.TotalBytes > 0)
 					{
-						TransferStatusText.Text = fileNumber + " · 等待目标磁盘接收 " + fileName + "…";
+						ShowTopTransferNotice(fileNumber + " · 等待目标磁盘接收 " + fileName + "…", 2000, revealTopBar: false);
 					}
 					else
 					{
@@ -2867,25 +2920,22 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 						FileTransferProgressBar.Maximum = Math.Max(1L, remoteFileTransferProgress.TotalBytes);
 						FileTransferProgressBar.Value = ((remoteFileTransferProgress.TotalBytes == 0L) ? 1 : Math.Clamp(remoteFileTransferProgress.CompletedBytes, 0L, remoteFileTransferProgress.TotalBytes));
 						int value2 = (int)((remoteFileTransferProgress.TotalBytes == 0L) ? 100 : (remoteFileTransferProgress.CompletedBytes * 100 / remoteFileTransferProgress.TotalBytes));
-						TransferStatusText.Text = ((remoteFileTransferProgress.CompletedBytes >= remoteFileTransferProgress.TotalBytes) ? (fileNumber + " · 正在确认 " + fileName + " 已保存…") : $"{fileNumber} · {fileName} · {value2}% · {FormatBytes(remoteFileTransferProgress.CompletedBytes)} / {FormatBytes(remoteFileTransferProgress.TotalBytes)} · {FormatBytes(bytes)}/s");
+						ShowTopTransferNotice((remoteFileTransferProgress.CompletedBytes >= remoteFileTransferProgress.TotalBytes) ? (fileNumber + " · 正在确认 " + fileName + " 已保存…") : $"{fileNumber} · {fileName} · {value2}% · {FormatBytes(remoteFileTransferProgress.CompletedBytes)} / {FormatBytes(remoteFileTransferProgress.TotalBytes)} · {FormatBytes(bytes)}/s", 2000, revealTopBar: false);
 					}
 				});
 				string value = await client.SendFileAsync(text, _identity.DeviceId, _peer.DeviceId, progress, cancellationToken, destination.Token);
-				TransferStatusText.Text = $"{fileNumber} · {fileName} 已保存到 {value}";
 				long sizeBytes = new FileInfo(text).Length;
 				ActivityHistoryStore.RecordTransfer("发送", _peer.Alias, fileName, sizeBytes, value, "发送成功", isSuccess: true);
-				PulseBottomTransferOverlay(2500);
+				ShowTopTransferNotice($"{fileNumber} · {fileName} 已保存到 {value}", 2600);
 			}
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
-			TransferStatusText.Text = "已取消文件传输 · 部分内容已保留，可重新发送以续传";
-			PulseBottomTransferOverlay(2500);
+			ShowTopTransferNotice("已取消文件传输 · 部分内容已保留，可重新发送以续传", 2600);
 		}
 		catch (Exception ex2)
 		{
-			TransferStatusText.Text = "文件传输未完成：" + ex2.Message + "  ·  可重新发送以续传";
-			PulseBottomTransferOverlay(2800);
+			ShowTopTransferNotice("文件传输未完成：" + ex2.Message + "  ·  可重新发送以续传", 2800);
 		}
 	}
 
@@ -2903,28 +2953,26 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 			return;
 		}
 		string text = ReadLocalClipboardText();
-		TransferStatusText.Visibility = Visibility.Visible;
 		if (text == null)
 		{
-			TransferStatusText.Text = "本机剪贴板当前没有可同步的文本";
+			ShowTopTransferNotice("本机剪贴板当前没有可同步的文本", 2200);
 			return;
 		}
 		if (Encoding.UTF8.GetByteCount(text) > 1048576)
 		{
-			TransferStatusText.Text = "剪贴板文本超过 1 MiB，本次未同步";
+			ShowTopTransferNotice("剪贴板文本超过 1 MiB，本次未同步", 2200);
 			return;
 		}
 		_lastObservedClipboardText = text;
 		try
 		{
 			await _client.SendInputAsync(new RemoteControlCommand(Guid.Empty, "clipboard-publish", 0, 0, 0, 0, null, Pressed: false, ++_clipboardSequence, text));
-			TransferStatusText.Text = "本机文本剪贴板已发送到当前远程电脑";
+			ShowTopTransferNotice("本机文本剪贴板已发送到当前远程电脑", 2200);
 		}
 		catch (Exception ex)
 		{
-			TransferStatusText.Text = "剪贴板未能同步：" + ex.Message;
+			ShowTopTransferNotice("剪贴板未能同步：" + ex.Message, 2400);
 		}
-		PulseBottomTransferOverlay(2200);
 	}
 
 	private static string FormatBytes(long bytes)

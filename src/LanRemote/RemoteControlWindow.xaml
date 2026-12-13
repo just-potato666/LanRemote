@@ -192,9 +192,9 @@
       </StackPanel>
     </Border>
 
-    <!-- 顶部悬浮功能栏：全屏时悬浮自动显隐；窗口化时固定顶部可拖动，空白处双击切换全屏/缩小 -->
+    <!-- 顶部悬浮功能栏：全屏时鼠标移至最顶部自动显隐；窗口化时固定顶部可拖动，非按钮区双击切换全屏/窗口化 -->
     <Border Name="TopOverlayBar" VerticalAlignment="Top" HorizontalAlignment="Stretch" Height="56" Background="#EB111A2A" BorderBrush="#2C3B54" BorderThickness="0,0,0,1" MouseLeftButtonDown="TopOverlayBar_MouseLeftButtonDown" MouseMove="TopOverlayBar_MouseMove" MouseLeftButtonUp="TopOverlayBar_MouseLeftButtonUp">
-      <Grid Margin="16,0">
+      <Grid Margin="16,0" Background="Transparent">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto" />
           <ColumnDefinition Width="*" />
@@ -204,12 +204,25 @@
           <TextBlock Text="邻" Foreground="#FFFFFFFF" FontSize="16" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
         <StackPanel Grid.Column="1" Margin="10,0,10,0" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Name="DeviceNameText" Text="正在连接…" Foreground="#F4F7FC" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <Ellipse Name="ConnectionDot" Width="7" Height="7" Fill="#E8AA54" Margin="10,0,6,0" VerticalAlignment="Center" />
-            <TextBlock Name="ConnectionStatusText" Text="正在建立安全会话…" Foreground="#C7D0DE" FontSize="11" VerticalAlignment="Center" />
-          </StackPanel>
-          <TextBlock Name="ToolbarSubtitleText" Text="端到端加密 · 长按 Esc 1秒退出 · 支持拖拽传文件" Foreground="#8594AA" FontSize="10" Margin="0,2,0,0" />
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Name="DeviceNameText" Grid.Column="0" Text="正在连接…" Foreground="#F4F7FC" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Ellipse Name="ConnectionDot" Grid.Column="1" Width="7" Height="7" Fill="#E8AA54" Margin="9,0,5,0" VerticalAlignment="Center" />
+            <TextBlock Name="ConnectionStatusText" Grid.Column="2" Text="正在建立安全会话…" Foreground="#C7D0DE" FontSize="11" VerticalAlignment="Center" />
+            <TextBlock Name="ScreenInfoText" Grid.Column="3" Text="" Foreground="#9AB0CC" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+          </Grid>
+          <Grid Margin="0,2,0,0">
+            <TextBlock Name="ToolbarSubtitleText" Text="端到端加密 · 双击顶栏切换窗口化 · 支持拖拽文件/Ctrl+V · 长按 Esc 1秒退出" Foreground="#8594AA" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+            <StackPanel Name="TransferStatusPanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+              <ProgressBar Name="FileTransferProgressBar" Height="4" Width="110" Margin="0,0,8,0" Visibility="Collapsed" VerticalAlignment="Center" Minimum="0" Maximum="100" Value="0" Background="#263247" Foreground="#69D6AF" BorderThickness="0" />
+              <TextBlock Name="TransferStatusText" Text="" Foreground="#D5E0EE" FontSize="10.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+            </StackPanel>
+          </Grid>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
           <ComboBox Name="ScreenSelectComboBox" Style="{StaticResource DarkToolbarComboBox}" Width="124" Margin="0,0,6,0" Visibility="Collapsed" ToolTip="切换被控电脑显示器或全桌面拼接" SelectionChanged="ScreenSelect_SelectionChanged" DropDownClosed="VideoProfileCombo_DropDownClosed" />
@@ -266,20 +279,6 @@
               </ControlTemplate>
             </Control.Template>
           </Button>
-        </StackPanel>
-      </Grid>
-    </Border>
-
-    <!-- 底部悬浮状态栏：默认隐藏，鼠标移到底部边缘或传输文件时悬浮显示 -->
-    <Border Name="BottomOverlayBar" VerticalAlignment="Bottom" HorizontalAlignment="Stretch" MinHeight="36" Visibility="Collapsed" Background="#EB111A2A" BorderBrush="#2C3B54" BorderThickness="0,1,0,0" Padding="18,6">
-      <Grid>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBlock Name="ScreenInfoText" Text="等待画面" Foreground="#B8C4D4" FontSize="11" VerticalAlignment="Center" />
-          <TextBlock Name="BottomHintText" Text="  ·  支持拖放文件直传 / Ctrl+V 跨机粘贴 · 长按 Esc 1秒退出" Foreground="#7D8CA3" FontSize="10" VerticalAlignment="Center" />
-        </StackPanel>
-        <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center">
-          <TextBlock Name="TransferStatusText" Text="" Foreground="#D5E0EE" FontSize="11" MaxWidth="520" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" Visibility="Collapsed" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-          <ProgressBar Name="FileTransferProgressBar" Height="4" Width="180" Margin="0,4,0,0" Visibility="Collapsed" Minimum="0" Maximum="100" Value="0" Background="#263247" Foreground="#69D6AF" BorderThickness="0" />
         </StackPanel>
       </Grid>
     </Border>
