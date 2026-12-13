@@ -277,6 +277,8 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 
 	private Point _headerDragOrigin;
 
+	private bool _switchingWindowMode;
+
 	private bool _firstFrameReceived;
 
 	private readonly DispatcherTimer _overlayTimer;
@@ -366,6 +368,7 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		}
 		Activated += Window_Activated;
 		Deactivated += Window_Deactivated;
+		StateChanged += Window_StateChanged;
 		InputMethod.SetIsInputMethodEnabled(this, false);
 		InputMethod.SetPreferredImeState(this, InputMethodState.Off);
 		InputMethod.SetIsInputMethodEnabled(ScreenSurface, false);
@@ -1056,42 +1059,63 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		_pendingHeaderDrag = false;
 	}
 
+	private void Window_StateChanged(object? sender, EventArgs e)
+	{
+		if (_closing || _switchingWindowMode)
+		{
+			return;
+		}
+		if (!_isFullscreen && WindowState == WindowState.Maximized)
+		{
+			SetFullscreenMode(fullscreen: true);
+		}
+	}
+
 	internal void SetFullscreenMode(bool fullscreen)
 	{
 		_isFullscreen = fullscreen;
 		_pendingHeaderDrag = false;
-		if (fullscreen)
+		_switchingWindowMode = true;
+		try
 		{
-			WindowChrome.SetWindowChrome(this, null);
-			WindowState = WindowState.Normal;
-			WindowStyle = WindowStyle.None;
-			ResizeMode = ResizeMode.NoResize;
-			WindowState = WindowState.Maximized;
-			ScreenSurface.Margin = new Thickness(0.0);
-			WindowFrameOutline.Visibility = Visibility.Collapsed;
-			_topOverlayHoldUntilTicks = Environment.TickCount64 + 450L;
-			FullscreenToggleButton.Content = "切换为窗口化（或双击顶栏）";
-		}
-		else
-		{
-			WindowState = WindowState.Normal;
-			WindowStyle = WindowStyle.None;
-			ResizeMode = ResizeMode.CanResize;
-			WindowChrome.SetWindowChrome(this, new WindowChrome
+			if (fullscreen)
 			{
-				CaptionHeight = 0.0,
-				CornerRadius = new CornerRadius(0.0),
-				GlassFrameThickness = new Thickness(0.0),
-				ResizeBorderThickness = new Thickness(6.0)
-			});
-			Rect wa = SystemParameters.WorkArea;
-			Width = Math.Clamp(Math.Round(wa.Width * 0.78), 1020.0, 1280.0);
-			Height = Math.Clamp(Math.Round(wa.Height * 0.78), 600.0, 760.0);
-			Left = wa.Left + Math.Max(0.0, (wa.Width - Width) / 2.0);
-			Top = wa.Top + Math.Max(0.0, (wa.Height - Height) / 2.0);
-			ScreenSurface.Margin = new Thickness(0.0, 56.0, 0.0, 0.0);
-			WindowFrameOutline.Visibility = Visibility.Visible;
-			FullscreenToggleButton.Content = "切换为全屏（或双击顶栏）";
+				WindowChrome.SetWindowChrome(this, null);
+				WindowState = WindowState.Normal;
+				WindowStyle = WindowStyle.None;
+				ResizeMode = ResizeMode.NoResize;
+				WindowState = WindowState.Maximized;
+				ScreenSurface.Margin = new Thickness(0.0);
+				WindowFrameOutline.Visibility = Visibility.Collapsed;
+				_topOverlayHoldUntilTicks = Environment.TickCount64 + 450L;
+				FullscreenToggleButton.Content = "切换为窗口化（或双击顶栏）";
+			}
+			else
+			{
+				WindowState = WindowState.Normal;
+				WindowStyle = WindowStyle.None;
+				ResizeMode = ResizeMode.CanResize;
+				// 顶部拉伸边界设为 0，确保缩小状态下鼠标移到顶栏最上沿也能 100% 灵敏拖动与双击全屏
+				WindowChrome.SetWindowChrome(this, new WindowChrome
+				{
+					CaptionHeight = 0.0,
+					CornerRadius = new CornerRadius(0.0),
+					GlassFrameThickness = new Thickness(0.0),
+					ResizeBorderThickness = new Thickness(6.0, 0.0, 6.0, 6.0)
+				});
+				Rect wa = SystemParameters.WorkArea;
+				Width = Math.Clamp(Math.Round(wa.Width * 0.78), 1020.0, 1280.0);
+				Height = Math.Clamp(Math.Round(wa.Height * 0.78), 600.0, 760.0);
+				Left = wa.Left + Math.Max(0.0, (wa.Width - Width) / 2.0);
+				Top = wa.Top + Math.Max(0.0, (wa.Height - Height) / 2.0);
+				ScreenSurface.Margin = new Thickness(0.0, 56.0, 0.0, 0.0);
+				WindowFrameOutline.Visibility = Visibility.Visible;
+				FullscreenToggleButton.Content = "切换为全屏（或双击顶栏）";
+			}
+		}
+		finally
+		{
+			_switchingWindowMode = false;
 		}
 		UpdateSubtitleText();
 		RefreshOverlayBars();
@@ -1178,12 +1202,6 @@ public partial class RemoteControlWindow : Window, IComponentConnector
 		if (TopCenterHandle.Visibility != handleVis)
 		{
 			TopCenterHandle.Visibility = handleVis;
-		}
-
-		double targetHudTop = showTop ? 66.0 : 14.0;
-		if (Math.Abs(TopLeftHudBorder.Margin.Top - targetHudTop) > 0.5)
-		{
-			TopLeftHudBorder.Margin = new Thickness(14.0, targetHudTop, 0.0, 0.0);
 		}
 
 		bool transferActive = FileTransferProgressBar.Visibility == Visibility.Visible || CancelTransferButton.Visibility == Visibility.Visible;

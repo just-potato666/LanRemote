@@ -25,15 +25,12 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Build Release
+        shell: pwsh
         run: dotnet build src/LanRemote.csproj -c Release --nologo
 
       - name: Publish Single-File x64 Executable
-        run: |
-          dotnet publish src/LanRemote.csproj -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true `
-            -p:EnableCompressionInSingleFile=true `
-            -p:IncludeNativeLibrariesForSelfExtract=true `
-            -o publish-out --nologo
+        shell: pwsh
+        run: dotnet publish src/LanRemote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish-out --nologo
 
       - name: Package Release Bundle & Compute SHA-256
         shell: pwsh
