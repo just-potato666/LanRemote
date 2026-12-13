@@ -10,10 +10,6 @@ namespace LanRemote.Services;
 
 public sealed class TrayIconService : IDisposable
 {
-	private const string RunKeyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-
-	private const string RunValueName = "LanRemote";
-
 	private readonly Icon _iconImage;
 
 	private readonly NotifyIcon _notifyIcon;
@@ -41,9 +37,10 @@ public sealed class TrayIconService : IDisposable
 		_startupItem = new ToolStripMenuItem("开机启动")
 		{
 			CheckOnClick = true,
-			Checked = IsStartupEnabled()
+			Checked = AppPreferencesStore.IsAutoStartEnabled()
 		};
 		_startupItem.CheckedChanged += StartupItem_CheckedChanged;
+		AppPreferencesStore.AutoStartChanged += OnExternalAutoStartChanged;
 		contextMenuStrip.Items.Add(_startupItem);
 		contextMenuStrip.Items.Add(new ToolStripSeparator());
 		ToolStripMenuItem toolStripMenuItem2 = new ToolStripMenuItem("退出邻控");
@@ -83,9 +80,30 @@ public sealed class TrayIconService : IDisposable
 
 	public void Dispose()
 	{
+		AppPreferencesStore.AutoStartChanged -= OnExternalAutoStartChanged;
 		_notifyIcon.Visible = false;
 		_notifyIcon.Dispose();
 		_iconImage.Dispose();
+	}
+
+	private void OnExternalAutoStartChanged(bool enabled)
+	{
+		try
+		{
+			if (_startupItem.Checked == enabled)
+			{
+				return;
+			}
+			_updatingStartupCheck = true;
+			_startupItem.Checked = enabled;
+		}
+		catch
+		{
+		}
+		finally
+		{
+			_updatingStartupCheck = false;
+		}
 	}
 
 	private void StartupItem_CheckedChanged(object? sender, EventArgs e)
@@ -96,7 +114,13 @@ public sealed class TrayIconService : IDisposable
 		}
 		try
 		{
-			SetStartupEnabled(_startupItem.Checked);
+			bool next = _startupItem.Checked;
+			AppPreferencesStore.SetAutoStartEnabled(next);
+			_notifyIcon.ShowBalloonTip(
+				2200,
+				next ? "已开启开机启动" : "已关闭开机启动",
+				next ? "下次开机将自动静默启动并驻留托盘。" : "已从当前用户开机启动项中移除。",
+				ToolTipIcon.Info);
 		}
 		catch (Exception ex)
 		{
@@ -104,35 +128,6 @@ public sealed class TrayIconService : IDisposable
 			_startupItem.Checked = !_startupItem.Checked;
 			_updatingStartupCheck = false;
 			System.Windows.MessageBox.Show("无法更新开机启动设置：" + ex.Message, "邻控", MessageBoxButton.OK, MessageBoxImage.Exclamation);
-		}
-	}
-
-	private static bool IsStartupEnabled()
-	{
-		try
-		{
-			using RegistryKey registryKey = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Run", writable: false);
-			string text = registryKey?.GetValue("LanRemote") as string;
-			string processPath = Environment.ProcessPath;
-			return !string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(processPath) && text.Contains(processPath, StringComparison.OrdinalIgnoreCase);
-		}
-		catch
-		{
-			return false;
-		}
-	}
-
-	private static void SetStartupEnabled(bool enabled)
-	{
-		using RegistryKey registryKey = Registry.CurrentUser.CreateSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Run", writable: true) ?? throw new InvalidOperationException("无法打开当前用户的开机启动项。");
-		if (enabled)
-		{
-			string text = Environment.ProcessPath ?? throw new InvalidOperationException("无法确定邻控程序路径。");
-			registryKey.SetValue("LanRemote", "\"" + text + "\" --minimized", RegistryValueKind.String);
-		}
-		else
-		{
-			registryKey.DeleteValue("LanRemote", throwOnMissingValue: false);
 		}
 	}
 }

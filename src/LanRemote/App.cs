@@ -18,7 +18,19 @@ public class App : Application
 
 	private void App_OnStartup(object sender, StartupEventArgs e)
 	{
-		_instanceMutex = new Mutex(initiallyOwned: true, "Local\\LanRemote_2B837011_57A0_4B82_9D18_7BA22888715E", out _ownsMutex);
+		bool waitPrevious = e.Args.Any((string argument) => argument.Equals("--wait-instance", StringComparison.OrdinalIgnoreCase));
+		long waitDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 4L;
+		while (true)
+		{
+			_instanceMutex = new Mutex(initiallyOwned: true, "Local\\LanRemote_2B837011_57A0_4B82_9D18_7BA22888715E", out _ownsMutex);
+			if (_ownsMutex || !waitPrevious || Stopwatch.GetTimestamp() >= waitDeadline)
+			{
+				break;
+			}
+			_instanceMutex.Dispose();
+			_instanceMutex = null;
+			Thread.Sleep(60);
+		}
 		if (!_ownsMutex)
 		{
 			ActivateExistingWindow();

@@ -46,6 +46,7 @@ public sealed record AppPreferences
 internal sealed class AppPreferencesStore
 {
 	private const string AutoStartRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+	private const string AutoStartApprovedRunKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 	private const string AutoStartValueName = "LanRemote";
 
 	private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
@@ -61,6 +62,8 @@ internal sealed class AppPreferencesStore
 	private AppPreferences _current;
 
 	public event Action<AppPreferences>? PreferencesChanged;
+
+	public static event Action<bool>? AutoStartChanged;
 
 	public AppPreferencesStore()
 		: this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LanRemote"))
@@ -115,11 +118,35 @@ internal sealed class AppPreferencesStore
 		{
 			using RegistryKey? key = Registry.CurrentUser.OpenSubKey(AutoStartRunKey, writable: false);
 			object? val = key?.GetValue(AutoStartValueName);
-			return val is string s && !string.IsNullOrWhiteSpace(s);
+			if (val is not string s || string.IsNullOrWhiteSpace(s))
+			{
+				return false;
+			}
+			// 检查 Windows 任务管理器启动审批状态（首字节为奇数如 0x03 表示被系统启动管理禁用）
+			using RegistryKey? approvedKey = Registry.CurrentUser.OpenSubKey(AutoStartApprovedRunKey, writable: false);
+			if (approvedKey?.GetValue(AutoStartValueName) is byte[] bytes && bytes.Length > 0 && (bytes[0] & 1) == 1)
+			{
+				return false;
+			}
+			return true;
 		}
 		catch
 		{
 			return false;
+		}
+	}
+
+	[SupportedOSPlatform("windows")]
+	public static string? GetAutoStartCommand()
+	{
+		try
+		{
+			using RegistryKey? key = Registry.CurrentUser.OpenSubKey(AutoStartRunKey, writable: false);
+			return key?.GetValue(AutoStartValueName) as string;
+		}
+		catch
+		{
+			return null;
 		}
 	}
 
@@ -130,19 +157,41 @@ internal sealed class AppPreferencesStore
 			? (Environment.ProcessPath ?? string.Empty)
 			: executablePath.Trim();
 		using RegistryKey key = Registry.CurrentUser.OpenSubKey(AutoStartRunKey, writable: true)
-			?? Registry.CurrentUser.CreateSubKey(AutoStartRunKey, writable: true);
+			?? Registry.CurrentUser.CreateSubKey(AutoStartRunKey, writable: true)
+			?? throw new InvalidOperationException("无法打开当前用户的开机启动注册表键。");
 		if (enabled)
 		{
 			if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
 			{
 				throw new InvalidOperationException("未找到可执行文件路径，无法设置开机自启。");
 			}
-			key.SetValue(AutoStartValueName, $"\"{exe}\" --minimized", RegistryValueKind.String);
+			string command = $"\"{exe}\" --minimized";
+			key.SetValue(AutoStartValueName, command, RegistryValueKind.String);
+			// 若曾在任务管理器里禁用过此项，清理禁用标记或写入启用状态以确保下次开机生效
+			try
+			{
+				using RegistryKey? approvedKey = Registry.CurrentUser.OpenSubKey(AutoStartApprovedRunKey, writable: true);
+				if (approvedKey?.GetValue(AutoStartValueName) != null)
+				{
+					byte[] enabledBytes = new byte[12];
+					enabledBytes[0] = 0x02;
+					approvedKey.SetValue(AutoStartValueName, enabledBytes, RegistryValueKind.Binary);
+				}
+			}
+			catch
+			{
+			}
+			string? readBack = key.GetValue(AutoStartValueName) as string;
+			if (!string.Equals(readBack, command, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException("写入开机启动项后回读校验失败，可能被安全软件拦截。");
+			}
 		}
 		else
 		{
 			key.DeleteValue(AutoStartValueName, throwOnMissingValue: false);
 		}
+		AutoStartChanged?.Invoke(enabled);
 	}
 
 	private AppPreferences Load()

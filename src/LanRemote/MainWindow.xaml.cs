@@ -57,6 +57,12 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
 	private bool _syncRunning;
 
+	private CheckBox? _settingsAutoStartBox;
+
+	private TextBlock? _settingsAutoStartStatusText;
+
+	private bool _updatingAutoStartUi;
+
 	public MainWindow()
 	{
 		InitializeComponent();
@@ -84,6 +90,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 		PairingCodeButton.IsEnabled = _pairingInvites != null;
 		_trayIcon.OpenRequested += RestoreFromTray;
 		_trayIcon.ExitRequested += ExitApplication;
+		AppPreferencesStore.AutoStartChanged += OnAutoStartChangedExternally;
 		StateChanged += (object? _, EventArgs _) =>
 		{
 			if (WindowState == WindowState.Minimized && !_allowExit)
@@ -1236,6 +1243,8 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
 	private void PopulateSecondaryPageContent(string tag)
 	{
+		_settingsAutoStartBox = null;
+		_settingsAutoStartStatusText = null;
 		PlaceholderDetailsList.Children.Clear();
 		PlaceholderDetailsCard.Visibility = Visibility.Collapsed;
 		PlaceholderActionsPanel.Children.Clear();
@@ -1613,29 +1622,51 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 				});
 
 				// 1. 开机自动启动（静默最小化托盘）
+				bool autoStartOn = AppPreferencesStore.IsAutoStartEnabled();
 				CheckBox autoStartBox = new CheckBox
 				{
 					Content = "开机自动启动邻控并静默隐藏至系统托盘（推荐，无需每次手动开启被控服务）",
-					IsChecked = AppPreferencesStore.IsAutoStartEnabled(),
+					IsChecked = autoStartOn,
 					FontSize = 13.0,
 					Foreground = new SolidColorBrush(Color.FromRgb(30, 41, 59)),
-					Margin = new Thickness(0.0, 0.0, 0.0, 10.0)
+					Margin = new Thickness(0.0, 0.0, 0.0, 4.0)
 				};
-				autoStartBox.Checked += (_, _) =>
+				TextBlock autoStartStatus = new TextBlock
 				{
-					try { AppPreferencesStore.SetAutoStartEnabled(true); }
+					FontSize = 11.5,
+					TextWrapping = TextWrapping.Wrap,
+					Margin = new Thickness(22.0, 0.0, 0.0, 12.0)
+				};
+				_settingsAutoStartBox = autoStartBox;
+				_settingsAutoStartStatusText = autoStartStatus;
+				UpdateAutoStartStatusText(autoStartOn);
+
+				void ApplyAutoStartToggle(bool enable)
+				{
+					if (_updatingAutoStartUi)
+					{
+						return;
+					}
+					try
+					{
+						AppPreferencesStore.SetAutoStartEnabled(enable);
+						ActivityHistoryStore.RecordEvent("系统设置", "本机", enable ? "已开启开机静默自动启动" : "已关闭开机自动启动");
+						UpdateAutoStartStatusText(enable);
+					}
 					catch (Exception ex)
 					{
-						autoStartBox.IsChecked = false;
+						_updatingAutoStartUi = true;
+						autoStartBox.IsChecked = !enable;
+						_updatingAutoStartUi = false;
+						UpdateAutoStartStatusText(AppPreferencesStore.IsAutoStartEnabled());
 						MessageBox.Show(this, "设置开机自启失败：" + ex.Message, "设置失败", MessageBoxButton.OK, MessageBoxImage.Warning);
 					}
-				};
-				autoStartBox.Unchecked += (_, _) =>
-				{
-					try { AppPreferencesStore.SetAutoStartEnabled(false); }
-					catch { }
-				};
+				}
+
+				autoStartBox.Checked += (_, _) => ApplyAutoStartToggle(true);
+				autoStartBox.Unchecked += (_, _) => ApplyAutoStartToggle(false);
 				PlaceholderDetailsList.Children.Add(autoStartBox);
+				PlaceholderDetailsList.Children.Add(autoStartStatus);
 
 				// 2. 长按 Esc 防误触 / 声音 / 全屏 / 防截图默认勾选
 				CheckBox holdEscBox = new CheckBox
@@ -1806,7 +1837,8 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 			System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exePath)
 			{
 				UseShellExecute = true,
-				Verb = "runas"
+				Verb = "runas",
+				Arguments = "--wait-instance"
 			});
 			ExitApplication();
 		}
@@ -2005,8 +2037,46 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 		}
 	}
 
+	private void OnAutoStartChangedExternally(bool enabled)
+	{
+		if (Dispatcher.HasShutdownStarted)
+		{
+			return;
+		}
+		Dispatcher.BeginInvoke((Action)(() =>
+		{
+			if (_settingsAutoStartBox != null && _settingsAutoStartBox.IsChecked != enabled)
+			{
+				_updatingAutoStartUi = true;
+				_settingsAutoStartBox.IsChecked = enabled;
+				_updatingAutoStartUi = false;
+			}
+			UpdateAutoStartStatusText(enabled);
+		}));
+	}
+
+	private void UpdateAutoStartStatusText(bool enabled)
+	{
+		if (_settingsAutoStartStatusText == null)
+		{
+			return;
+		}
+		if (enabled)
+		{
+			string cmd = AppPreferencesStore.GetAutoStartCommand() ?? "已写入当前用户启动项";
+			_settingsAutoStartStatusText.Text = $"✓ 已启用开机静默自启（启动命令：{cmd}）";
+			_settingsAutoStartStatusText.Foreground = new SolidColorBrush(Color.FromRgb(39, 139, 103));
+		}
+		else
+		{
+			_settingsAutoStartStatusText.Text = "○ 当前未开启开机自动启动（点击上方复选框可立即注册）";
+			_settingsAutoStartStatusText.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+		}
+	}
+
 	protected override async void OnClosed(EventArgs e)
 	{
+		AppPreferencesStore.AutoStartChanged -= OnAutoStartChangedExternally;
 		ActivityHistoryStore.HistoryUpdated -= OnHistoryStoreUpdated;
 		_syncStop?.Cancel();
 		_syncStop?.Dispose();
