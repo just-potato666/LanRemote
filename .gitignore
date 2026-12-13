@@ -1,0 +1,32 @@
+# .NET / Visual Studio / Rider 构建输出
+[Bb]in/
+[Oo]bj/
+src/bin/
+src/obj/
+.vs/
+.vscode/
+.idea/
+*.user
+*.userosscache
+*.sln.docstates
+*.suo
+*.pdb
+*.cache
+*.nupkg
+*.snupkg
+TestResults/
+
+# 根目录及构建产出的大体积可执行文件与发布包（通过 GitHub Releases 分发，避免膨胀 Git 仓库）
+LanRemote.exe
+*.exe
+*.zip
+*.7z
+
+# 运行时个人数据、配对信任与日志（严禁提交至公开仓库）
+diagnostics.log
+firewall-setup.log
+paired-peers.dat
+preferences.json
+*.tmp
+Thumbs.db
+.DS_Store

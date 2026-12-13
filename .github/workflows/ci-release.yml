@@ -1,0 +1,73 @@
+name: CI Build & GitHub Release
+
+on:
+  push:
+    branches: [ main, master ]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Release
+        run: dotnet build src/LanRemote.csproj -c Release --nologo
+
+      - name: Publish Single-File x64 Executable
+        run: |
+          dotnet publish src/LanRemote.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o publish-out --nologo
+
+      - name: Package Release Bundle & Compute SHA-256
+        shell: pwsh
+        run: |
+          $stage = "release-bundle\LanRemote-Windows10-11-x64"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "publish-out\LanRemote.exe" "$stage\LanRemote.exe"
+          Copy-Item "README.md", "LICENSE", "COMMERCIAL-LICENSING.md", "COMMERCIAL-LICENSE-AGREEMENT-DRAFT.md", "THIRD-PARTY-NOTICES.md", "Setup-LanRemote-Firewall.ps1", "CHANGELOG.md" $stage
+          Copy-Item "THIRD-PARTY-NOTICES" "$stage\THIRD-PARTY-NOTICES" -Recurse
+          Copy-Item "Assets" "$stage\Assets" -Recurse
+          Compress-Archive -Path "$stage\*" -DestinationPath "LanRemote-Windows10-11-x64.zip" -Force
+
+          $exeHash = (Get-FileHash "publish-out\LanRemote.exe" -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "LanRemote-Windows10-11-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$exeHash  LanRemote.exe",
+            "$zipHash  LanRemote-Windows10-11-x64.zip"
+          ) | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload Build Artifacts (CI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LanRemote-win-x64
+          path: |
+            publish-out/LanRemote.exe
+            LanRemote-Windows10-11-x64.zip
+            SHA256SUMS.txt
+
+      - name: Create GitHub Release (on tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            publish-out/LanRemote.exe
+            LanRemote-Windows10-11-x64.zip
+            SHA256SUMS.txt

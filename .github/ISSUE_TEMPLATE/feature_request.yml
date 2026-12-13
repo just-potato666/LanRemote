@@ -1,0 +1,17 @@
+name: 功能建议（Feature Request）
+description: 提出新功能想法、交互优化或性能建议
+title: "[Feature] "
+labels: [ "enhancement" ]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 您希望解决的场景或痛点
+      placeholder: 描述在实际远程控制过程中遇到的具体需求...
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的解决方案或参考交互
+      placeholder: 您希望软件以何种形式提供支持？

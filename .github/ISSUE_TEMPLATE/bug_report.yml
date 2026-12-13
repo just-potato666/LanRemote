@@ -1,0 +1,35 @@
+name: 问题反馈（Bug Report）
+description: 反馈软件崩溃、配对异常、画面/声音卡顿或快捷键兼容性问题
+title: "[Bug] "
+labels: [ "bug" ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢您的反馈！请在下方尽量补充具体复现环境（注意删除个人敏感信息）。
+  - type: input
+    id: version
+    attributes:
+      label: 邻控版本号
+      placeholder: 例如：v0.7.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 双方操作系统与硬件环境
+      placeholder: 例如：控制端 Win11 24H2 + RTX 4060；被控端 Win10 22H2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与异常现象
+      placeholder: 1. 打开... 2. 点击... 3. 出现...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关诊断日志（如有）
+      description: 可粘贴 %LOCALAPPDATA%\LanRemote\diagnostics.log 末尾报错段落（日志不含配对码和密钥）

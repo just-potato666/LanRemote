@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>LanRemote</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>True</UseWPF>
+    <UseWindowsForms>True</UseWindowsForms>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <Page Remove="LanRemote\MainWindow.xaml" />
+    <Page Remove="LanRemote\ReceiveFolderWindow.xaml" />
+    <Page Remove="LanRemote\RemoteControlWindow.xaml" />
+    <Page Include="LanRemote\MainWindow.xaml" Generator="MSBuild:Compile" SubType="Designer" LogicalName="mainwindow.xaml" />
+    <Page Include="LanRemote\ReceiveFolderWindow.xaml" Generator="MSBuild:Compile" SubType="Designer" LogicalName="receivefolderwindow.xaml" />
+    <Page Include="LanRemote\RemoteControlWindow.xaml" Generator="MSBuild:Compile" SubType="Designer" LogicalName="remotecontrolwindow.xaml" />
+    <Resource Remove="assets\lanremote.png" />
+    <Resource Include="assets\lanremote.png" LogicalName="assets/lanremote.png" />
+  </ItemGroup>
+  <ItemGroup />
+</Project>

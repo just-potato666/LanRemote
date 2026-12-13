@@ -1,0 +1,81 @@
+using System;
+using System.CodeDom.Compiler;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+
+namespace LanRemote;
+
+public class App : Application
+{
+	private const string MutexName = "Local\\LanRemote_2B837011_57A0_4B82_9D18_7BA22888715E";
+
+	private Mutex? _instanceMutex;
+
+	private bool _ownsMutex;
+
+	private void App_OnStartup(object sender, StartupEventArgs e)
+	{
+		_instanceMutex = new Mutex(initiallyOwned: true, "Local\\LanRemote_2B837011_57A0_4B82_9D18_7BA22888715E", out _ownsMutex);
+		if (!_ownsMutex)
+		{
+			ActivateExistingWindow();
+			Shutdown();
+			return;
+		}
+		Exit += (object _, ExitEventArgs _) =>
+		{
+			LanRemote.Services.RemoteAudioMixerPlayer.Shared.Dispose();
+			if (_ownsMutex)
+			{
+				_instanceMutex?.ReleaseMutex();
+				_ownsMutex = false;
+			}
+			_instanceMutex?.Dispose();
+		};
+		MainWindow mainWindow = (MainWindow)(MainWindow = new MainWindow());
+		mainWindow.Show();
+		if (e.Args.Any((string argument) => argument.Equals("--minimized", StringComparison.OrdinalIgnoreCase)))
+		{
+			mainWindow.HideToTray();
+		}
+	}
+
+	private static void ActivateExistingWindow()
+	{
+		nint num = FindWindow(null, "邻控 · 局域网远程");
+		if (num != IntPtr.Zero)
+		{
+			ShowWindow(num, 9);
+			SetForegroundWindow(num);
+		}
+	}
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")]
+	private static extern nint FindWindow(string? className, string windowName);
+
+	[DllImport("user32.dll")]
+	private static extern bool ShowWindow(nint window, int command);
+
+	[DllImport("user32.dll")]
+	private static extern bool SetForegroundWindow(nint window);
+
+	[DebuggerNonUserCode]
+	[GeneratedCode("PresentationBuildTasks", "10.0.16.0")]
+	public void InitializeComponent()
+	{
+		Startup += App_OnStartup;
+	}
+
+	[STAThread]
+	[DebuggerNonUserCode]
+	[GeneratedCode("PresentationBuildTasks", "10.0.16.0")]
+	public static void Main()
+	{
+		App app = new App();
+		app.InitializeComponent();
+		app.Run();
+	}
+}

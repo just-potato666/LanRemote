@@ -1,0 +1,22 @@
+* text=auto eol=lf
+
+# Windows 与 PowerShell 脚本保持 CRLF 以兼容各版本 Windows
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# C# / WPF XAML 与配置文件
+*.cs text diff=csharp
+*.csproj text
+*.xaml text
+*.manifest text
+*.md text
+*.yml text
+*.yaml text
+*.json text
+
+# 二进制资源
+*.ico binary
+*.png binary
+*.jpg binary
+*.exe binary

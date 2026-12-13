@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 商业授权 / 企业采购 / OEM 合作咨询
+    url: https://github.com/just-potato666/LanRemote/blob/main/COMMERCIAL-LICENSING.md
+    about: 企业内部部署、服务代运维、OEM 集成或定制研发请先查阅 COMMERCIAL-LICENSING.md 与 COMMERCIAL-LICENSE-AGREEMENT-DRAFT.md
+  - name: 安全漏洞私密披露
+    url: https://github.com/just-potato666/LanRemote/blob/main/SECURITY.md
+    about: 发现涉及鉴权或系统安全问题请先阅读 SECURITY.md，切勿在公开 Issue 公布攻击详情
